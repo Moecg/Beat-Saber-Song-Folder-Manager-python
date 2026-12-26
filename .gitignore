@@ -1,0 +1,34 @@
+# Python environments, test output and IDE settings
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local builds (BSSFM.spec belongs in the repository)
+/build/
+/dist/
+/temp/
+*.exe
+/BSSFM-Python-source.zip
+
+# Local game data and exported playlists
+/UserData/
+/Playlists/
+PlayerData.dat
+SongHashData.dat
+folders.xml
+*.bplist
+*.bak
+*.log

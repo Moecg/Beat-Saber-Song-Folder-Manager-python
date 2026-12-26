@@ -1,0 +1,33 @@
+Beat Saber Song Folder Manager — Python edition
+
+Original application by WGzeyu. Original source and AGPL-3.0 license
+https://github.com/WGzeyu/Beat-Saber-Song-Folder-Manager
+Original revision 9e3f78a25ec18d42022d2a1e314e63d3419badbc.
+This Python rewrite includes the AGPL-3.0 text in LICENSE. It does not
+bundle the upstream executable, game, mods, song files or artwork.
+
+SongCore format reference (not bundled)
+https://github.com/Kylemc1413/SongCore/tree/6033363ea10ca5eec705a1d1ab93d966e74db235
+
+Windows build components
+CPython 3.12.10 — Python Software Foundation and contributors
+https://www.python.org/downloads/release/python-31210/
+See Python.txt.
+
+Fast build only: OpenSSL 3.0.16 libcrypto from the CPython distribution.
+Copyright 1998-2025 The OpenSSL Authors. All rights reserved.
+https://github.com/openssl/openssl/tree/openssl-3.0.16
+See the Apache License, Version 2.0 in Python.txt.
+
+PySide6 Essentials, Shiboken6 and Qt 6.8.3 — The Qt Company and contributors
+https://pypi.org/project/PySide6-Essentials/6.8.3/
+https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.8.3-src/
+https://download.qt.io/archive/qt/6.8/6.8.3/single/
+See LGPL-3.0-only.txt and GPL-3.0-only.txt. This distribution uses the
+unmodified libraries supplied in the PySide6 and Shiboken wheels. To use
+a compatible modified build, run main.py with your replacement modules
+or rebuild the application with build.py in that environment.
+
+PyInstaller 6.16.0 bootloader and runtime support
+https://github.com/pyinstaller/pyinstaller/tree/v6.16.0
+See PyInstaller.txt.
