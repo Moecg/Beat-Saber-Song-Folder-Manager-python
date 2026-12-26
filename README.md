@@ -1,8 +1,8 @@
-# Beat Saber 曲包管理器 · Python 版
+# Beat Saber 曲包管理器 · Python 版 [AGPL-3.0](LICENSE)
 
 在 Windows 上整理 Beat Saber 自定义歌曲，管理 [SongCore](https://github.com/Kylemc1413/SongCore) 曲包，导出歌单和收藏。歌曲可以留在原来的文件夹里。
 
-**Windows 10 / 11 x64** · 简体中文 · Python 3.12 + PySide6 · [AGPL-3.0](LICENSE)
+**Windows 10 / 11 x64** · 简体中文 · Python 3.12 + PySide6
 
 从本仓库的 **Releases** 下载，双击即可使用，无需安装 Python。快速扫描版保留 OpenSSL 哈希加速，适合批量扫描曲库。
 
@@ -33,7 +33,7 @@
 <img src="docs/images/cover-preview.png" alt="自动生成的萌新包封面" width="144" align="right">
 
 - 「自动」会按曲包名生成 512 × 512 的红蓝渐变封面，白字居中，无水印。也可以拖入 JPG 或 PNG 图片。
-- PC 模式下，自动封面直接保存到游戏目录下的 `UserData/Beat-Saber-Song-Folder-Manager/`。旧版 `PythonCovers/` 里的文件会保留。
+- PC 模式下，自动封面直接保存到游戏目录下的 `UserData/Beat-Saber-Song-Folder-Manager/`。
 - 支持按歌名、艺术家、谱师搜索。双击歌曲打开所在目录，悬停查看歌曲 ID 或跳过原因。
 
 <br clear="right">
