@@ -133,7 +133,7 @@ class FolderConfig:
                     and re.fullmatch(r"auto-[0-9a-f]{24}\.png", cover.name) is not None)
             self.packs.append(Pack(title, self.base / folder, int(mode), _flag(element, "WIP"),
                                    _flag(element, "CacheZIPs"), None if auto else cover,
-                                   auto, element.toxml()))
+                                   auto, element.toxml(), saved_auto_cover=cover if auto else None))
 
     def _document(self) -> minidom.Document:
         return _parse(self.original if self.original is not None else b"<folders/>")
@@ -192,7 +192,13 @@ class FolderConfig:
                 write_new(path, data)
             elif path.read_bytes() != data:
                 raise ValueError(f"已存在内容不同的封面文件，未覆盖。\n{path}")
+
+        def remember_covers():
+            for pack, cover in zip(packs, covers, strict=True):
+                pack.saved_auto_cover = Path(cover) if pack.auto_cover else None
+
         if content == self.original:
+            remember_covers()
             return None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         backup = None
@@ -216,4 +222,5 @@ class FolderConfig:
             temp.unlink(missing_ok=True)
         self.original = content
         self.packs = list(packs)
+        remember_covers()
         return backup

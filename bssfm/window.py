@@ -8,15 +8,15 @@ from typing import Callable
 from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QDialog, QInputDialog, QListWidgetItem, QMessageBox, QFileDialog,
+    QDialog, QInputDialog, QListWidgetItem, QMessageBox, QFileDialog, QProgressDialog,
 )
 
-from . import __version__, art, discovery, theme
+from . import __version__, art, discovery, removal, theme
 from .config import FolderConfig, validate_packs, write_new
 from .export import UPSTREAM, ExportReport, export_favorites, export_packs, vacant
 from .library import Pack, path_key, scan_pack, suggest_folders, unique_title
 from .ui import Layout
-from .widgets import ExportDialog
+from .widgets import ExportDialog, RemoveDialog
 
 ROLE = Qt.ItemDataRole.UserRole
 YES = QMessageBox.StandardButton.Yes
@@ -64,6 +64,7 @@ class Manager(Layout):
         self.game: Path | None = None
         self.config: FolderConfig | None = None
         self.packs: list[Pack] = []
+        self.removals: list[removal.Removal] = []
         self.job: Job | None = None
         self.dirty = False
         self._full_location = ""
@@ -99,7 +100,25 @@ class Manager(Layout):
             box.setDefaultButton(CANCEL if CANCEL in choices else NO)
         else:
             box.addButton(QMessageBox.StandardButton.Ok).setText("知道了")
-        return box.exec()
+
+        # QMessageBox can shrink translated buttons to the stylesheet minimum.
+        # Measure after applying the font and padding, with room for DPI rounding.
+        box.ensurePolished()
+        buttons = box.buttons()
+        width = max(button.sizeHint().width() for button in buttons) + 10
+        for button in buttons:
+            button.setMinimumWidth(width)
+            if details and box.buttonRole(button) == QMessageBox.ButtonRole.ActionRole:
+                # Qt restores its original ellipsis each time the details toggle.
+                def update_caption(_checked=False, toggle=button):
+                    toggle.setText(toggle.text().rstrip(".…"))
+
+                update_caption()
+                button.clicked.connect(update_caption)
+        try:
+            return box.exec()
+        finally:
+            box.deleteLater()
 
     def ask(self, title: str, prompt: str, confirm: str) -> bool:
         return self.message(title, prompt, choices={YES: confirm, NO: "取消"}) == YES
@@ -276,6 +295,7 @@ class Manager(Layout):
             self.message("无法载入列表", f"{dest}\n\n{exc}", warning=True)
             return False
         self.config = config
+        self.removals.clear()
         self.game = game
         self.packs = list(config.packs)
         self.dirty = False
@@ -532,26 +552,30 @@ class Manager(Layout):
             self.changed()
             self.rebuild(i + step)
 
+    def _confirm_removal(self, packs: list[Pack]) -> tuple[bool, bool] | None:
+        dialog = RemoveDialog(self, packs)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                return dialog.delete_covers.isChecked(), dialog.delete_songs.isChecked()
+            return None
+        finally:
+            dialog.deleteLater()
+
     def remove_pack(self):
         rows = sorted(index.row() for index in self.listing.selectedIndexes())
         if self.job or not rows:
             return
-        count = len(rows)
-        if count == 1:
-            prompt = f"从列表中移除「{self.packs[rows[0]].name}」？"
-        else:
-            names = [self.listing.fontMetrics().elidedText(
-                self.packs[i].name, Qt.TextElideMode.ElideRight, 360) for i in rows[:5]]
-            if count > len(names):
-                names.append(f"… 另有 {count - len(names)} 个曲包")
-            prompt = f"从列表中移除选中的 {count} 个曲包？\n\n" + "\n".join(names)
-        if not self.ask("移除曲包", prompt + "\n\n歌曲和封面文件会保留在原处。", "移除"):
+        selected = [self.packs[i] for i in rows]
+        options = self._confirm_removal(selected)
+        if options is None:
             return
+        self.removals.extend(removal.Removal(pack, *options) for pack in selected)
         for row in reversed(rows):
             self.packs.pop(row)
         self.changed()
         self.rebuild(rows[0])
-        self.note(f"已移除 {count} 个曲包，点击「保存列表」后生效")
+        hint = "保存列表时将确认文件清理范围" if any(options) else "点击「保存列表」后生效"
+        self.note(f"已移除 {len(rows)} 个曲包，{hint}")
 
     def replace_path(self):
         pack = self.current
@@ -619,6 +643,40 @@ class Manager(Layout):
         else:
             self.add_paths(paths)
 
+    def _file_progress(self, title, total, action):
+        bar = QProgressDialog(title, "", 0, total + 1, self)
+        bar.setWindowTitle("清理曲包文件")
+        bar.setWindowModality(Qt.WindowModality.WindowModal)
+        bar.setCancelButton(None)
+        bar.setMinimumDuration(400)
+        bar.setValue(0)
+        try:
+            return action(bar.setValue)
+        finally:
+            bar.reset()
+            bar.deleteLater()
+
+    def _confirm_cleanup(self) -> removal.Plan | None:
+        if not any(r.covers or r.songs for r in self.removals):
+            return removal.Plan()
+        count = sum(int(r.covers) + (len(r.pack.scan.songs) if r.songs and r.pack.scan else 0)
+                    for r in self.removals)
+        plan = self._file_progress("正在核对要清理的文件…", count,
+                                   lambda report: removal.prepare(self.removals, self.packs, report))
+        choices = {}
+        if plan.targets:
+            choices[YES] = "保存并清理"
+            text = f"确认保存列表，并将以下内容移至回收站？\n\n{plan.summary}\n\n请展开详情核对文件路径。"
+        else:
+            text = "没有可清理的文件。可以只保存列表，保留原文件。"
+        if plan.skipped:
+            text += f"\n已跳过 {len(plan.skipped)} 项，可在详情中查看原因。"
+        choices.update({NO: "仅保存列表", CANCEL: "取消"})
+        result = self.message("确认清理曲包文件", text, warning=True, details=plan.details, choices=choices)
+        if result == YES:
+            return plan
+        return removal.Plan() if result == NO else None
+
     def save_list(self) -> bool:
         if self.job or not self.config:
             return False
@@ -634,6 +692,9 @@ class Manager(Layout):
             if missing and not self.ask("部分文件不可用", "以下曲包的目录或封面不存在，需要保留这些路径吗？\n"
                                         + "\n".join(missing[:12]), "保留并保存"):
                 return False
+            plan = self._confirm_cleanup()
+            if plan is None:
+                return False
             backup = self.config.save(self.packs, lambda title: art.png(art.cover_art(title)))
             if level != "ok":
                 # Saving may have created the missing folders.xml.
@@ -641,9 +702,17 @@ class Manager(Layout):
         except (ValueError, OSError) as exc:
             self.message("列表未保存", str(exc), warning=True)
             return False
+        self.removals.clear()
         self.dirty = False
         self.sync_actions()
         text = "已保存，重新启动游戏后生效" if self.game else "已保存到本地列表"
+        if plan.targets:
+            failures = self._file_progress("正在移至回收站…", len(plan.targets),
+                                           lambda report: removal.execute(plan, self.packs, report))
+            text += f"  ·  已移至回收站 {len(plan.targets) - len(failures)} 项"
+            if failures:
+                text += f"  ·  未清理 {len(failures)} 项"
+                self.message("列表已保存，部分文件未清理", text, details="\n".join(failures), warning=True)
         self.note(text + ("  ·  已备份旧配置" if backup else ""))
         self.status.setToolTip(f"{self.config.path}" + (f"\n备份文件  {backup}" if backup else ""))
         return True
@@ -727,7 +796,8 @@ class Manager(Layout):
                      "本地 / Quest\n曲包列表单独保存在本机。导出 .bplist 后复制到对应平台的歌单目录。"
                      "歌单不含音频。导出收藏时可以另行复制本地已找到的歌曲。\n\n"
                      "快捷操作\n拖入图片更换封面，拖入 PlayerData.dat 导出收藏。\n"
-                     "点曲包右侧方框或按住 Ctrl 多选，Shift 连选，Ctrl+A 全选，Delete 移除。\n"
+                     "按住 Ctrl 多选，Shift 连选，Ctrl+A 全选，Delete 移除。\n"
+                     "默认保留全部文件。勾选删除选项后，保存列表时会再确认移至回收站的文件。\n"
                      "Ctrl+O 添加曲包    Ctrl+S 保存    Ctrl+E 导出    F5 刷新\n\n"
                      f"当前配置\n{path}\n\n原项目作者 WGzeyu   ·   Python 重写版  AGPL-3.0\n{UPSTREAM}",
                      choices=choices)

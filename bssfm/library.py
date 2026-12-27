@@ -65,6 +65,12 @@ class Pack:
     # Original element with any extra SongCore options. Never mutate it in place.
     source_xml: str | None = None
     scan: Scan | None = None
+    # Auto covers have no manual cover path. Keep the actual XML path for cleanup.
+    saved_auto_cover: Path | None = None
+
+    @property
+    def cover_file(self) -> Path | None:
+        return self.saved_auto_cover if self.auto_cover else self.cover
 
 
 def is_link(path: Path) -> bool:

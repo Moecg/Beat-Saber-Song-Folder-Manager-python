@@ -11,9 +11,9 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from PySide6.QtCore import QMimeData, QPointF, QTimer, QUrl, Qt
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QStyle, QStyleOptionButton
 
-from bssfm import art
+from bssfm import art, theme
 from bssfm.config import FolderConfig
 from bssfm.discovery import CONFIG, GAME_EXE
 from bssfm.library import read_song
@@ -284,6 +284,7 @@ class Desktop(Scratch):
         self.assertFalse(win.close())
         self.assertTrue(win.isVisible())
         win.message = lambda *args, **kwargs: YES
+        self.set_removal_dialog()
         win.remove_pack()
         self.assertFalse(win.packs)
         self.assertTrue((song / "iNFO.dAt").is_file())
@@ -295,15 +296,37 @@ class Desktop(Scratch):
         QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, modifiers, pos)
         self.app.processEvents()
 
-    def test_mouse_checkboxes_toggle_without_modifiers(self):
+    def set_removal_dialog(self, covers=False, songs=False, *, accept=True):
+        observed = {}
+
+        def respond():
+            dialog = self.app.activeModalWidget()
+            try:
+                observed["text"] = "\n".join(label.text() for label in dialog.findChildren(QLabel))
+                observed["defaults"] = dialog.delete_covers.isChecked(), dialog.delete_songs.isChecked()
+                observed["color"] = dialog.delete_songs.palette().windowText().color().name()
+                observed["default_button"] = next(b.text() for b in dialog.findChildren(QPushButton)
+                                                  if b.isDefault())
+                dialog.delete_covers.setChecked(covers)
+                dialog.delete_songs.setChecked(songs)
+                observed["hint"] = dialog.hint.text()
+            finally:
+                dialog.accept() if accept else dialog.reject()
+
+        QTimer.singleShot(0, respond)
+        return observed
+
+    def test_whole_pack_row_behaves_like_a_single_item(self):
         win = self.window
         self.drop(*(make_map(self.root / name / "Map") for name in "ABCD"))
         listing = win.listing
-        for row, expected in ((3, [0, 3]), (0, [3]), (1, [1, 3]), (1, [3]), (3, [])):
-            box = listing.itemDelegate().check_rect(listing.visualItemRect(listing.item(row)))
-            QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=box.center())
-            self.assertEqual(sorted(i.row() for i in listing.selectedIndexes()), expected)
-            self.assertEqual(win.remove_button.isEnabled(), bool(expected))
+        for row in (3, 0, 1, 1, 3):
+            rect = listing.visualItemRect(listing.item(row))
+            point = rect.center()
+            point.setX(rect.right() - 21)
+            QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=point)
+            self.assertEqual([i.row() for i in listing.selectedIndexes()], [row])
+            self.assertIsNone(listing.item(row).data(Qt.ItemDataRole.CheckStateRole))
         self.click_pack(0)
         self.click_pack(3, Qt.KeyboardModifier.ControlModifier)
         self.click_pack(2)
@@ -321,18 +344,21 @@ class Desktop(Scratch):
         self.click_pack(3, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(win.remove_button.text(), "移除 (2)")
         self.assertFalse(win.up.isEnabled() or win.down.isEnabled())
-        with patch.object(win, "ask", return_value=False) as ask:
-            win.remove_button.click()
-        ask.assert_called_once()
-        prompt = ask.call_args.args[1]
+        dialog = self.set_removal_dialog(True, True, accept=False)
+        win.remove_button.click()
+        self.assertEqual(dialog["defaults"], (False, False))
+        self.assertEqual(dialog["default_button"], "取消")
+        self.assertEqual(dialog["color"], theme.DANGER)
+        self.assertIn("回收站", dialog["hint"])
+        prompt = dialog["text"]
         for part in ("2 个曲包", "Jazz", "Rock", "保留"):
             self.assertIn(part, prompt)
         self.assertNotIn("EDM", prompt)
         self.assertFalse(win.dirty)
         self.assertEqual(len(win.listing.selectedItems()), 2)
-        with patch.object(win, "ask", return_value=True) as ask:
-            win.remove_button.click()
-        ask.assert_called_once()
+        dialog = self.set_removal_dialog()
+        win.remove_button.click()
+        self.assertEqual(dialog["defaults"], (False, False))
         self.assertEqual([p.name for p in win.packs], ["Pop", "EDM"])
         self.assertEqual(win.current.name, "EDM")
         self.assertEqual(len(win.listing.selectedItems()), 1)
@@ -354,11 +380,183 @@ class Desktop(Scratch):
         self.click_pack(3, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(len(win.listing.selectedItems()), 3)
         self.assertTrue(win.listing.currentItem().isSelected())
-        with patch.object(win, "ask", return_value=True) as ask:
+        with patch.object(win, "_confirm_removal", return_value=(False, False)) as ask:
             QTest.keyClick(win.listing, Qt.Key.Key_Delete)
         ask.assert_called_once()
         self.assertEqual([p.name for p in win.packs], ["D"])
         self.assertEqual(win.name.text(), "D")
+
+    def test_cleanup_button_text_fits_before_and_after_expanding_details(self):
+        snapshots = []
+
+        def inspect_dialog():
+            box = self.app.activeModalWidget()
+            try:
+                toggle = next(b for b in box.buttons() if box.buttonRole(b) == QMessageBox.ButtonRole.ActionRole)
+                for step in range(3):
+                    if step:
+                        toggle.click()
+                    self.app.processEvents()
+                    margins = {}
+                    for button in box.buttons():
+                        option = QStyleOptionButton()
+                        button.initStyleOption(option)
+                        content = button.style().subElementRect(
+                            QStyle.SubElement.SE_PushButtonContents, option, button)
+                        margins[button.text()] = content.width() - button.fontMetrics().horizontalAdvance(button.text())
+                    snapshots.append((box.defaultButton().text(), margins))
+            finally:
+                box.button(CANCEL).click()
+
+        QTimer.singleShot(0, inspect_dialog)
+        result = Manager.message(
+            self.window, "确认清理曲包文件", "确认保存列表，并将以下内容移至回收站？\n\n"
+            "6 个封面文件\n\n请展开详情核对文件路径。", warning=True, details="封面  ·  cover.png",
+            choices={YES: "保存并清理", NO: "仅保存列表", CANCEL: "取消"})
+        self.assertEqual(result, CANCEL)
+        self.assertEqual(len(snapshots), 3)
+        for (default, margins), caption in zip(snapshots, ("显示详情", "隐藏详情", "显示详情")):
+            self.assertEqual(default, "取消")
+            self.assertEqual(set(margins), {"保存并清理", "仅保存列表", "取消", caption})
+            self.assertGreaterEqual(min(margins.values()), 4, margins)
+
+    def test_cleanup_batch_only_after_confirm_and_successful_save(self):
+        win = self.window
+        songs = [make_map(self.root / name / "Map") for name in ("A", "B", "C")]
+        self.drop(*songs)
+        self.assertTrue(win.save_list())
+        covers = [p.cover_file for p in win.packs]
+        before = win.config.path.read_bytes()
+        other = songs[0].parent / "notes.txt"
+        other.write_text("untouched")
+        archive = songs[0].parent / "other.zip"
+        archive.touch()
+        self.click_pack(2, Qt.KeyboardModifier.ControlModifier)
+        self.set_removal_dialog(True, True)
+        win.remove_button.click()
+        self.assertEqual([p.name for p in win.packs], ["B"])
+        self.assertTrue(all(p.exists() for p in songs + covers))
+        self.assertEqual(win.config.path.read_bytes(), before)
+        moved = []
+
+        def stash(path):
+            self.assertEqual([p.name for p in FolderConfig(win.config.path, win.state).packs], ["B"])
+            moved.append(path)
+            path.rename(self.root / f"recycled-{len(moved)}")
+
+        with patch("bssfm.removal.recycle", side_effect=stash):
+            with patch.object(win, "message", return_value=CANCEL) as prompt:
+                self.assertFalse(win.save_list())
+            self.assertIn("2 个封面文件", prompt.call_args.args[1])
+            self.assertIn("2 个歌曲文件夹", prompt.call_args.args[1])
+            self.assertIn(str(covers[0]), prompt.call_args.kwargs["details"])
+            self.assertNotIn(str(songs[1]), prompt.call_args.kwargs["details"])
+            self.assertTrue(win.dirty)
+            self.assertEqual(win.config.path.read_bytes(), before)
+            self.assertFalse(moved)
+            with patch.object(win, "message", return_value=YES), \
+                    patch.object(win.config, "save", side_effect=OSError("locked")):
+                self.assertFalse(win.save_list())
+            self.assertFalse(moved)
+            self.assertTrue(win.dirty)
+            with patch.object(win, "message", return_value=YES):
+                self.assertTrue(win.save_list())
+            self.assertTrue(win.save_list())
+        self.assertCountEqual(moved, [covers[0], covers[2], songs[0], songs[2]])
+        self.assertTrue(all(p.exists() for p in [other, archive, songs[1], covers[1], songs[2].parent]))
+        self.assertFalse(win.removals)
+
+    def test_only_cover_from_reloaded_auto_pack_in_legacy_directory(self):
+        win = self.window
+        song = make_map(self.root / "A/Map")
+        self.drop(song)
+        self.assertTrue(win.save_list())
+        image = win.current.cover_file
+        legacy = image.parent / "PythonCovers" / image.name
+        legacy.parent.mkdir()
+        legacy.write_bytes(image.read_bytes())
+        xml = win.config.path.read_text("utf-8")
+        win.config.path.write_text(xml.replace(str(image), str(legacy)), encoding="utf-8")
+        win.reload()
+        self.wait()
+        self.assertTrue(win.current.auto_cover)
+        self.assertEqual(win.current.cover_file, legacy)
+        win.rename_pack("Unsaved name")
+        self.set_removal_dialog(covers=True)
+        win.remove_pack()
+        with patch("bssfm.removal.recycle") as move, patch.object(win, "message", return_value=YES):
+            self.assertTrue(win.save_list())
+        move.assert_called_once_with(legacy)
+        self.assertTrue(song.is_dir())
+
+    def test_song_only_and_shared_custom_cover(self):
+        win = self.window
+        songs = [make_map(self.root / name / "Map") for name in "ABCD"]
+        self.drop(*songs)
+        custom = self.root / "chosen.jpg"
+        self.assertTrue(art.cover_art("test").save(str(custom), "JPEG"))
+        for row in (1, 2):
+            self.click_pack(row)
+            win.set_cover(custom)
+        self.assertTrue(win.save_list())
+        self.click_pack(0)
+        cover = win.current.cover_file
+        self.set_removal_dialog(songs=True)
+        win.remove_pack()
+        self.assertEqual(win.current.name, "B")
+        self.set_removal_dialog(covers=True)
+        win.remove_pack()
+        with patch("bssfm.removal.recycle") as move, patch.object(win, "message", return_value=YES) as prompt:
+            self.assertTrue(win.save_list())
+        move.assert_called_once_with(songs[0])
+        self.assertIn("跳过", prompt.call_args.kwargs["details"])
+        self.assertTrue(cover.is_file())
+        self.assertTrue(custom.is_file())
+        self.assertEqual(win.current.name, "C")
+        self.set_removal_dialog(covers=True)
+        win.remove_pack()
+        with patch("bssfm.removal.recycle") as move, patch.object(win, "message", return_value=YES):
+            self.assertTrue(win.save_list())
+        move.assert_called_once_with(custom)
+
+    def test_discard_or_save_list_only_clears_cleanup(self):
+        win = self.window
+        song = make_map(self.root / "A/Map")
+        self.drop(song)
+        self.assertTrue(win.save_list())
+        cover = win.current.cover_file
+        with patch("bssfm.removal.recycle") as move, patch.object(win, "message", return_value=NO):
+            self.set_removal_dialog(True, True)
+            win.remove_pack()
+            win.reload()
+            self.wait()
+            self.assertFalse(win.removals)
+            self.assertEqual(len(win.packs), 1)
+            self.set_removal_dialog(True, True)
+            win.remove_pack()
+            self.assertTrue(win.save_list())
+            self.assertFalse(win.removals)
+            self.assertFalse(win.config.packs)
+        move.assert_not_called()
+        self.assertTrue(song.is_dir() and cover.is_file())
+
+    def test_recycle_error_reports_path_without_retrying_or_deleting(self):
+        win = self.window
+        song = make_map(self.root / "A/Map")
+        self.drop(song)
+        self.set_removal_dialog(songs=True)
+        win.remove_pack()
+        with patch("bssfm.removal.QFile") as file, patch.object(win, "message", return_value=YES) as prompt:
+            file.return_value.moveToTrash.return_value = False
+            file.return_value.errorString.return_value = "Access denied"
+            self.assertTrue(win.save_list())
+            self.assertTrue(win.save_list())
+        file.return_value.moveToTrash.assert_called_once_with()
+        self.assertEqual(prompt.call_count, 2)
+        self.assertIn(str(song), prompt.call_args.kwargs["details"])
+        self.assertIn("Access denied", prompt.call_args.kwargs["details"])
+        self.assertTrue((song / "iNFO.dAt").is_file())
+        self.assertFalse(win.dirty)
 
     def test_select_all_clear_and_save_empty_pc_list(self):
         win = self.window
@@ -380,10 +578,10 @@ class Desktop(Scratch):
         self.assertFalse(win.dirty)
         QTest.keyClick(win.listing, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
         self.assertEqual(len(win.listing.selectedItems()), 7)
-        with patch.object(win, "ask", return_value=True) as ask:
-            win.remove_button.click()
-        self.assertIn("7 个曲包", ask.call_args.args[1])
-        self.assertIn("另有 2 个曲包", ask.call_args.args[1])
+        dialog = self.set_removal_dialog()
+        win.remove_button.click()
+        self.assertIn("7 个曲包", dialog["text"])
+        self.assertIn("等 7 个曲包", dialog["text"])
         self.assertFalse(win.packs)
         self.assertIsNone(win.current)
         self.assertTrue(win.save_button.isEnabled())
@@ -398,7 +596,7 @@ class Desktop(Scratch):
         win = self.window
         self.drop(*(make_map(self.root / name / "Map") for name in ("Left", "Right")))
         win.listing.selectAll()
-        with patch.object(win, "ask") as ask:
+        with patch.object(win, "_confirm_removal") as ask:
             for editor in (win.name, win.search):
                 editor.setFocus()
                 editor.setText("test")

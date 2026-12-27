@@ -18,10 +18,11 @@ TEMP = ROOT / "temp"
 
 
 def source_archive():
-    """Package the public project, including both images referenced by the README."""
+    """Package the public project, including the images referenced by the README."""
     files = [".gitattributes", ".gitignore", "main.py", "build.py", "BSSFM.spec",
              "LICENSE", "README.md", "requirements.txt", "requirements-build.txt",
-             "docs/images/preview.png", "docs/images/cover-preview.png"]
+             "docs/images/preview.png", "docs/images/cover-preview.png",
+             "docs/images/preview-remove.png", "docs/images/preview-confirm.png"]
     for pattern in ("bssfm/*.py", "tests/*.py", "third_party/*.txt"):
         files.extend(p.relative_to(ROOT).as_posix() for p in sorted(ROOT.glob(pattern)))
     with ZipFile(SOURCE, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:

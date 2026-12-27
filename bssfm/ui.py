@@ -151,7 +151,7 @@ class Layout(QMainWindow):
         tools.addWidget(self.select_all_button)
         tools.addStretch(1)
         self.remove_button = button("移除", self.remove_pack, "danger", "remove", 33)
-        self.remove_button.setToolTip("从列表移除选中曲包，保留歌曲和封面文件  Delete")
+        self.remove_button.setToolTip("移除选中的曲包，可选择同时清理文件  Delete")
         tools.addWidget(self.remove_button)
         layout.addLayout(tools)
         return card

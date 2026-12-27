@@ -93,6 +93,7 @@ QComboBox QAbstractItemView {
     selection-background-color: #e1f6f0; selection-color: #075e55;
 }
 QCheckBox { spacing: 7px; color: #31445c; }
+QCheckBox#deleteSongs { color: #ba3548; font-weight: 600; }
 QCheckBox:disabled { color: #8996a8; }
 QCheckBox::indicator { width: 16px; height: 16px; }
 QListWidget, QTableView { border: none; background: transparent; outline: none; }

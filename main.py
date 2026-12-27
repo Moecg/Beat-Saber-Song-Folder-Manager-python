@@ -30,7 +30,7 @@ def self_test(app) -> int:
     from time import monotonic
     from xml.etree import ElementTree
 
-    from PySide6.QtCore import QEventLoop
+    from PySide6.QtCore import QEventLoop, QTimer
     from bssfm.config import FolderConfig
     from bssfm.discovery import CONFIG, GAME_EXE
     from bssfm.window import Manager
@@ -102,7 +102,15 @@ def self_test(app) -> int:
         window.packs.append(Pack("Second pack", temp / "Second pack"))
         window.rebuild(0)
         window.listing.selectAll()
-        window.ask = lambda *args: True
+
+        def confirm_list_only():
+            dialog = app.activeModalWidget()
+            if dialog.delete_covers.isChecked() or dialog.delete_songs.isChecked():
+                dialog.reject()
+            else:
+                dialog.accept()
+
+        QTimer.singleShot(0, confirm_list_only)
         window.remove_button.click()
         if (window.packs or not window.dirty or not window.save_list()
                 or FolderConfig(config, temp).packs or not cover.is_file() or not (song / "Info.dat").is_file()):
