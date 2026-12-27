@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QInputDialog, QListWidgetItem, QMessageBox, QFileDialog,
@@ -76,6 +76,8 @@ class Manager(Layout):
                               ("Ctrl+E", self.export_lists), ("Ctrl+F", self.search.setFocus),
                               ("F5", self.rescan), ("F1", self.show_help)):
             QShortcut(QKeySequence(key), self, activated=callback)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.listing, activated=self.remove_pack,
+                  context=Qt.ShortcutContext.WidgetShortcut)
         self.sync_actions()
 
     @property
@@ -339,6 +341,35 @@ class Manager(Layout):
                 self.listing.setCurrentRow(max(0, min(len(self.packs)-1, row)))
         self.sync_actions()
         self.on_selected(self.listing.currentRow())
+        self.sync_pack_actions()
+
+    def toggle_pack_selection(self):
+        if len(self.listing.selectedIndexes()) == self.listing.count():
+            self.listing.clearSelection()
+        else:
+            self.listing.selectAll()
+        self.listing.setFocus()
+
+    def sync_pack_actions(self):
+        selected = self.listing.selectedIndexes()
+        count = len(selected)
+        active = self.listing.currentIndex()
+        # Ctrl-click can deselect the current row without moving keyboard focus.
+        if selected and active not in selected:
+            nearest = min(selected, key=lambda index: abs(index.row() - active.row()))
+            self.listing.setCurrentRow(nearest.row(), QItemSelectionModel.SelectionFlag.NoUpdate)
+        row = self.listing.currentRow()
+        self.up.setEnabled(count == 1 and row > 0)
+        self.down.setEnabled(count == 1 and row < len(self.packs) - 1)
+        self.up.setVisible(count <= 1)
+        self.down.setVisible(count <= 1)
+        self.select_all_button.setVisible(len(self.packs) > 1)
+        all_selected = count > 0 and count == len(self.packs)
+        self.select_all_button.setText("取消全选" if all_selected else "全选")
+        self.select_all_button.setToolTip(
+            "清除当前选择" if all_selected else "全选曲包  Ctrl+A\nCtrl 多选，Shift 连选")
+        self.remove_button.setEnabled(count > 0)
+        self.remove_button.setText(f"移除 ({count})" if count > 1 else "移除")
 
     def on_selected(self, index):
         if self.title_timer.isActive():
@@ -352,8 +383,6 @@ class Manager(Layout):
         if not pack:
             self.model.refresh(None)
             return
-        self.up.setEnabled(index > 0)
-        self.down.setEnabled(index < len(self.packs)-1)
         self.name.setText(pack.name)
         self.path_field.setText(str(pack.path))
         self.path_field.setToolTip(str(pack.path))
@@ -494,18 +523,35 @@ class Manager(Layout):
         self.start_job("正在识别曲包目录…", work, done)
 
     def move_pack(self, step):
-        i = self.listing.currentRow()
+        selected = self.listing.selectedIndexes()
+        if self.job or len(selected) != 1:
+            return
+        i = selected[0].row()
         if 0 <= i + step < len(self.packs):
             self.packs.insert(i + step, self.packs.pop(i))
             self.changed()
             self.rebuild(i + step)
 
     def remove_pack(self):
-        if self.current and self.ask("移除曲包", f"从列表中移除「{self.current.name}」？\n歌曲文件会保留在原处。", "移除"):
-            row = self.listing.currentRow()
+        rows = sorted(index.row() for index in self.listing.selectedIndexes())
+        if self.job or not rows:
+            return
+        count = len(rows)
+        if count == 1:
+            prompt = f"从列表中移除「{self.packs[rows[0]].name}」？"
+        else:
+            names = [self.listing.fontMetrics().elidedText(
+                self.packs[i].name, Qt.TextElideMode.ElideRight, 360) for i in rows[:5]]
+            if count > len(names):
+                names.append(f"… 另有 {count - len(names)} 个曲包")
+            prompt = f"从列表中移除选中的 {count} 个曲包？\n\n" + "\n".join(names)
+        if not self.ask("移除曲包", prompt + "\n\n歌曲和封面文件会保留在原处。", "移除"):
+            return
+        for row in reversed(rows):
             self.packs.pop(row)
-            self.changed()
-            self.rebuild(row)
+        self.changed()
+        self.rebuild(rows[0])
+        self.note(f"已移除 {count} 个曲包，点击「保存列表」后生效")
 
     def replace_path(self):
         pack = self.current
@@ -681,6 +727,7 @@ class Manager(Layout):
                      "本地 / Quest\n曲包列表单独保存在本机。导出 .bplist 后复制到对应平台的歌单目录。"
                      "歌单不含音频。导出收藏时可以另行复制本地已找到的歌曲。\n\n"
                      "快捷操作\n拖入图片更换封面，拖入 PlayerData.dat 导出收藏。\n"
+                     "点曲包右侧方框或按住 Ctrl 多选，Shift 连选，Ctrl+A 全选，Delete 移除。\n"
                      "Ctrl+O 添加曲包    Ctrl+S 保存    Ctrl+E 导出    F5 刷新\n\n"
                      f"当前配置\n{path}\n\n原项目作者 WGzeyu   ·   Python 重写版  AGPL-3.0\n{UPSTREAM}",
                      choices=choices)

@@ -35,6 +35,7 @@ def self_test(app) -> int:
     from bssfm.discovery import CONFIG, GAME_EXE
     from bssfm.window import Manager
     from bssfm.export import export_favorites, export_packs
+    from bssfm.library import Pack
     from bssfm.art import cover_art, png, read_cover
 
     if getattr(sys, "frozen", False):
@@ -97,6 +98,15 @@ def self_test(app) -> int:
         likes = export_favorites(save, temp, temp, [song.parent], "", image, copy_files=True)
         if likes.copied != 1 or not likes.files or likes.notes:
             return 10
+        # Exercise batch removal on the temporary list without touching a user profile.
+        window.packs.append(Pack("Second pack", temp / "Second pack"))
+        window.rebuild(0)
+        window.listing.selectAll()
+        window.ask = lambda *args: True
+        window.remove_button.click()
+        if (window.packs or not window.dirty or not window.save_list()
+                or FolderConfig(config, temp).packs or not cover.is_file() or not (song / "Info.dat").is_file()):
+            return 11
         window.close()
         return 0
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QRect, QSize, Qt
+from PySide6.QtCore import QAbstractTableModel, QEvent, QItemSelectionModel, QModelIndex, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
@@ -68,6 +68,10 @@ def panel(kind: str = "panel", margin: int = 18, gap: int = 12):
 
 
 class PackDelegate(QStyledItemDelegate):
+    @staticmethod
+    def check_rect(row: QRect) -> QRect:
+        return QRect(row.right() - 29, row.center().y() - 8, 16, 16)
+
     def sizeHint(self, option, index):
         return QSize(180, 74)
 
@@ -87,7 +91,16 @@ class PackDelegate(QStyledItemDelegate):
         thumb: QPixmap = index.data(Qt.ItemDataRole.DecorationRole)
         if thumb:
             p.drawPixmap(r.left() + 11, r.top() + 11, thumb)
-        area = r.adjusted(69, 9, -11, -8)
+        box = self.check_rect(option.rect)
+        p.setPen(QPen(QColor(theme.TEAL if selected else "#aabacc"), 1))
+        p.setBrush(QColor(theme.TEAL if selected else "#ffffff"))
+        p.drawRoundedRect(box, 4, 4)
+        if selected:
+            p.setPen(QPen(QColor("#ffffff"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            x, y = box.x(), box.y()
+            p.drawLine(x + 4, y + 8, x + 7, y + 11)
+            p.drawLine(x + 7, y + 11, x + 12, y + 5)
+        area = r.adjusted(69, 9, -38, -8)
         p.setFont(art.font(14, True))
         p.setPen(QColor(theme.SELECTED_TEXT if selected else theme.TEXT))
         name = QFontMetrics(p.font()).elidedText(
@@ -112,11 +125,22 @@ class PackList(QListWidget):
     def __init__(self):
         super().__init__()
         self.setItemDelegate(PackDelegate(self))
-        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
         self.setAccessibleName("曲包列表")
+        self.setAccessibleDescription("点击右侧方框或按住 Ctrl 多选，Shift 连选，Ctrl+A 全选，Delete 移除")
+
+    def selectionCommand(self, index, event=None):
+        # Use the view's selection as the only source of truth for check marks.
+        if (index.isValid() and event is not None and event.type() == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier):
+            box = PackDelegate.check_rect(self.visualRect(index))
+            if box.adjusted(-6, -6, 6, 6).contains(event.position().toPoint()):
+                return QItemSelectionModel.SelectionFlag.Toggle
+        return super().selectionCommand(index, event)
 
 
 class ComboBox(QComboBox):

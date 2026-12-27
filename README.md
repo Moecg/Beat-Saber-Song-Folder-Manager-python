@@ -28,6 +28,12 @@
 
 **恢复配置**　覆盖已有配置前，管理器会将旧文件备份至 `UserData/SongCore/Backups/`。恢复时先退出游戏和管理器，另存当前配置，再将所需备份复制回上级目录并命名为 `folders.xml`。
 
+### 批量移除曲包
+
+1. 在左侧列表点击曲包右侧的方框，勾选或取消勾选。也可以按住 Ctrl 点选、按住 Shift 连选，或点击「全选」。单击曲包名称可恢复单选。
+2. 点击「移除」或在曲包列表中按 Delete。核对选中数量和曲包名称，确认后一次移除。
+3. 点击「保存列表」写入更改。移除只修改列表，原歌曲目录和封面文件都会保留。
+
 ### 封面与歌曲
 
 <img src="docs/images/cover-preview.png" alt="自动生成的萌新包封面" width="144" align="right">
@@ -58,6 +64,7 @@
 | Ctrl+O | 添加曲包 | Ctrl+F | 搜索歌曲 |
 | Ctrl+S | 保存列表 | F5 | 重新扫描当前曲包 |
 | Ctrl+E | 导出歌单 | F1 | 打开帮助 |
+| Ctrl+A | 全选曲包（焦点在曲包列表时） | Delete | 移除选中曲包（焦点在曲包列表时） |
 
 ## 从源码运行
 
@@ -78,7 +85,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe main.py --self-test
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe build.py
-.\BSSFM-1.1.6-Fast.exe --self-test
+.\BSSFM-1.1.7-Fast.exe --self-test
 ```
 
 [构建脚本](build.py) 使用 [PyInstaller 配置](BSSFM.spec)，默认在仓库根目录生成快速扫描版 EXE 和 `BSSFM-Python-source.zip`。程序内的「使用帮助 → 导出源码」也可以取出对应源码。中间文件放在 `temp/`。

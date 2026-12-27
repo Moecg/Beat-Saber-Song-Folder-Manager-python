@@ -289,6 +289,125 @@ class Desktop(Scratch):
         self.assertTrue((song / "iNFO.dAt").is_file())
         self.assertTrue(win.save_list())
 
+    def click_pack(self, row, modifiers=Qt.KeyboardModifier.NoModifier):
+        listing = self.window.listing
+        pos = listing.visualItemRect(listing.item(row)).center()
+        QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, modifiers, pos)
+        self.app.processEvents()
+
+    def test_mouse_checkboxes_toggle_without_modifiers(self):
+        win = self.window
+        self.drop(*(make_map(self.root / name / "Map") for name in "ABCD"))
+        listing = win.listing
+        for row, expected in ((3, [0, 3]), (0, [3]), (1, [1, 3]), (1, [3]), (3, [])):
+            box = listing.itemDelegate().check_rect(listing.visualItemRect(listing.item(row)))
+            QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, pos=box.center())
+            self.assertEqual(sorted(i.row() for i in listing.selectedIndexes()), expected)
+            self.assertEqual(win.remove_button.isEnabled(), bool(expected))
+        self.click_pack(0)
+        self.click_pack(3, Qt.KeyboardModifier.ControlModifier)
+        self.click_pack(2)
+        self.assertEqual([i.row() for i in listing.selectedIndexes()], [2])
+        self.assertTrue(win.up.isEnabled() and win.down.isEnabled())
+
+    def test_ctrl_remove_confirms_once_and_keeps_files_and_order(self):
+        win = self.window
+        paths = [make_map(self.root / name / "Map") for name in ("Pop", "Jazz", "EDM", "Rock")]
+        self.drop(*paths)
+        self.assertTrue(win.save_list())
+        before = win.config.path.read_bytes()
+        covers = [Path(node.text) for node in ElementTree.parse(win.config.path).findall("folder/ImagePath")]
+        self.click_pack(1)
+        self.click_pack(3, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(win.remove_button.text(), "移除 (2)")
+        self.assertFalse(win.up.isEnabled() or win.down.isEnabled())
+        with patch.object(win, "ask", return_value=False) as ask:
+            win.remove_button.click()
+        ask.assert_called_once()
+        prompt = ask.call_args.args[1]
+        for part in ("2 个曲包", "Jazz", "Rock", "保留"):
+            self.assertIn(part, prompt)
+        self.assertNotIn("EDM", prompt)
+        self.assertFalse(win.dirty)
+        self.assertEqual(len(win.listing.selectedItems()), 2)
+        with patch.object(win, "ask", return_value=True) as ask:
+            win.remove_button.click()
+        ask.assert_called_once()
+        self.assertEqual([p.name for p in win.packs], ["Pop", "EDM"])
+        self.assertEqual(win.current.name, "EDM")
+        self.assertEqual(len(win.listing.selectedItems()), 1)
+        self.assertTrue(win.dirty)
+        self.assertEqual(win.config.path.read_bytes(), before)
+        self.assertTrue(win.save_list())
+        win.reload()
+        self.wait()
+        self.assertEqual([p.name for p in win.packs], ["Pop", "EDM"])
+        self.assertTrue(all((path / "iNFO.dAt").exists() for path in paths))
+        self.assertTrue(all(cover.is_file() for cover in covers))
+
+    def test_shift_range_and_deselected_current_are_respected_by_delete(self):
+        win = self.window
+        self.drop(*(make_map(self.root / name / "Map") for name in "ABCD"))
+        self.click_pack(0)
+        self.click_pack(3, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(len(win.listing.selectedItems()), 4)
+        self.click_pack(3, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(win.listing.selectedItems()), 3)
+        self.assertTrue(win.listing.currentItem().isSelected())
+        with patch.object(win, "ask", return_value=True) as ask:
+            QTest.keyClick(win.listing, Qt.Key.Key_Delete)
+        ask.assert_called_once()
+        self.assertEqual([p.name for p in win.packs], ["D"])
+        self.assertEqual(win.name.text(), "D")
+
+    def test_select_all_clear_and_save_empty_pc_list(self):
+        win = self.window
+        (self.game / "Plugins").mkdir(parents=True)
+        (self.game / GAME_EXE).touch()
+        (self.game / "Plugins/SongCore.dll").touch()
+        config = self.game / CONFIG
+        config.parent.mkdir(parents=True)
+        config.write_bytes(b"<folders><folder><Name>Example</Name></folder></folders>")
+        self.assertTrue(win.load(self.game))
+        self.drop(*(make_map(self.root / name / "Map") for name in "ABCDEFG"))
+        self.assertTrue(win.save_list())
+        win.select_all_button.click()
+        self.assertEqual(len(win.listing.selectedItems()), 7)
+        win.select_all_button.click()
+        self.assertFalse(win.listing.selectedItems())
+        self.assertFalse(win.remove_button.isEnabled())
+        QTest.keyClick(win.listing, Qt.Key.Key_Delete)
+        self.assertFalse(win.dirty)
+        QTest.keyClick(win.listing, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(len(win.listing.selectedItems()), 7)
+        with patch.object(win, "ask", return_value=True) as ask:
+            win.remove_button.click()
+        self.assertIn("7 个曲包", ask.call_args.args[1])
+        self.assertIn("另有 2 个曲包", ask.call_args.args[1])
+        self.assertFalse(win.packs)
+        self.assertIsNone(win.current)
+        self.assertTrue(win.save_button.isEnabled())
+        self.assertTrue(win.save_list())
+        self.assertEqual([e.text for e in ElementTree.parse(config).findall("folder/Name")], ["Example"])
+        win.reload()
+        self.wait()
+        self.assertFalse(win.packs)
+        self.assertEqual(win.pages.currentIndex(), 0)
+
+    def test_delete_in_text_fields_never_removes_packs(self):
+        win = self.window
+        self.drop(*(make_map(self.root / name / "Map") for name in ("Left", "Right")))
+        win.listing.selectAll()
+        with patch.object(win, "ask") as ask:
+            for editor in (win.name, win.search):
+                editor.setFocus()
+                editor.setText("test")
+                editor.selectAll()
+                QTest.keyClick(editor, Qt.Key.Key_Delete)
+                self.assertEqual(editor.text(), "")
+        ask.assert_not_called()
+        self.assertEqual(len(win.packs), 2)
+
     def test_startup_without_game_and_invalid_xml_preserve_data(self):
         win = self.window
         with patch("bssfm.discovery.find_games", return_value=[]):

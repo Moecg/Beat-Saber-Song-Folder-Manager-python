@@ -139,6 +139,7 @@ class Layout(QMainWindow):
         layout.addLayout(row)
         self.listing = PackList()
         self.listing.currentRowChanged.connect(self.on_selected)
+        self.listing.itemSelectionChanged.connect(self.sync_pack_actions)
         layout.addWidget(self.listing, 1)
         layout.addWidget(divider())
         tools = horizontal(5)
@@ -146,8 +147,12 @@ class Layout(QMainWindow):
         self.down = button("", lambda: self.move_pack(1), "flat", "down", 33, "下移曲包")
         tools.addWidget(self.up)
         tools.addWidget(self.down)
+        self.select_all_button = button("全选", self.toggle_pack_selection, "flat", height=33)
+        tools.addWidget(self.select_all_button)
         tools.addStretch(1)
-        tools.addWidget(button("移除", self.remove_pack, "danger", "remove", 33, "仅从列表移除，保留歌曲文件"))
+        self.remove_button = button("移除", self.remove_pack, "danger", "remove", 33)
+        self.remove_button.setToolTip("从列表移除选中曲包，保留歌曲和封面文件  Delete")
+        tools.addWidget(self.remove_button)
         layout.addLayout(tools)
         return card
 
