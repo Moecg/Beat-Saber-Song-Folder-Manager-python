@@ -67,7 +67,36 @@ def panel(kind: str = "panel", margin: int = 18, gap: int = 12):
     return frame, layout
 
 
+class Switch(QCheckBox):
+    """Use the normal checkbox keyboard and accessibility behavior for a switch."""
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 52, 34)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        y = (self.height() - 18) // 2
+        active = self.isEnabled()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(theme.TEAL if active and self.isChecked() else "#a5b4c6"))
+        p.drawRoundedRect(QRect(4, y, 32, 18), 9, 9)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRect(20 if self.isChecked() else 6, y + 2, 14, 14))
+        p.setPen(QColor(theme.TEXT if active else theme.DISABLED))
+        p.drawText(self.rect().adjusted(44, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter, self.text())
+        if self.hasFocus():
+            p.setPen(QColor("#75b9af"))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 7, 7)
+        p.end()
+
+
 class PackDelegate(QStyledItemDelegate):
+    reading: Pack | None = None
+
     def sizeHint(self, option, index):
         return QSize(180, 74)
 
@@ -95,7 +124,9 @@ class PackDelegate(QStyledItemDelegate):
         p.drawText(QRect(area.x(), area.y(), area.width(), 25),
                    Qt.AlignmentFlag.AlignVCenter, name)
         scan = pack.scan
-        detail = "正在扫描…" if scan is None else f"{len(scan.songs)} 首歌曲"
+        detail = "点击查看歌曲" if scan is None else f"{len(scan.songs)} 首歌曲"
+        if self.reading is pack:
+            detail = "正在扫描…"
         if scan and scan.issues:
             detail += f"   ·   {len(scan.issues)} 项跳过"
         if scan and scan.archives:

@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QS
 from bssfm import art, theme
 from bssfm.config import FolderConfig
 from bssfm.discovery import CONFIG, GAME_EXE
-from bssfm.library import read_song
+from bssfm.library import Pack, read_song, scan_pack
 from bssfm.window import CANCEL, NO, YES, Manager
 from main import create_app
 from tests.support import Scratch, make_map
@@ -30,6 +31,7 @@ class Desktop(Scratch):
     def setUp(self):
         super().setUp()
         self.window = Manager(self.root / "profile")
+        self.window.auto_scan.setChecked(False)
         self.window.show()
         self.window.startup(local=True)
         self.window.message = lambda title, text, **kwargs: self.fail(f"{title} {text}")
@@ -37,8 +39,10 @@ class Desktop(Scratch):
         self.addCleanup(self.close)
 
     def close(self):
-        if self.window.job:
+        self.window.auto_scan.setChecked(False)
+        if self.window.job or self.window.detail_job:
             self.window.cancel_job()
+            self.window._cancel_details()
             self.wait()
         self.window.dirty = False
         self.window.close()
@@ -47,7 +51,7 @@ class Desktop(Scratch):
 
     def wait(self):
         deadline = time.monotonic() + 8
-        while self.window.job:
+        while self.window.job or self.window.detail_job or self.window.auto_timer.isActive():
             self.app.processEvents()
             time.sleep(0.005)
             if time.monotonic() > deadline:
@@ -101,8 +105,10 @@ class Desktop(Scratch):
         current = win.packs[1]
         self.assertTrue(current.wip and current.cache_zips)
         self.assertEqual(current.cover, image)
+        self.assertIsNone(current.scan)
+        self.click_pack(1)
+        self.wait()
         self.assertEqual(len(current.scan.songs), 2)
-        win.listing.setCurrentRow(1)
         win.auto_cover()
         self.assertTrue(win.current.auto_cover)
         self.assertIsNone(win.current.cover)
@@ -296,6 +302,379 @@ class Desktop(Scratch):
         QTest.mouseClick(listing.viewport(), Qt.MouseButton.LeftButton, modifiers, pos)
         self.app.processEvents()
 
+    def lazy_library(self, names="ABC"):
+        win = self.window
+        songs = [make_map(self.root / name / "Map", f"Track {name}") for name in names]
+        win.config.save([Pack(p.parent.name, p.parent) for p in songs],
+                        lambda title: art.png(art.cover_art(title)))
+        win.reload()
+        self.wait()
+        return songs
+
+    def wait_for_start(self, entered):
+        deadline = time.monotonic() + 3
+        while not entered.is_set() and time.monotonic() < deadline:
+            QTest.qWait(5)
+        self.assertTrue(entered.is_set(), "background scan did not start")
+
+    def test_auto_scan_default_and_persistence(self):
+        state = self.root / "preferences"
+        for expected in (True, False, True):
+            win = Manager(state)
+            try:
+                self.assertEqual(win.auto_scan.isChecked(), expected)
+                win.auto_scan.click()
+                self.assertFalse(win.dirty)
+            finally:
+                win.close()
+                win.deleteLater()
+
+    def test_background_starts_after_load_and_does_not_hash(self):
+        win = self.window
+        paths = self.lazy_library()
+        with patch("bssfm.window.scan_pack", wraps=scan_pack) as scan, \
+                patch("bssfm.library.hashlib.sha1") as sha:
+            win.auto_scan.click()
+            win.startup(local=True)
+            scan.assert_not_called()
+            self.assertIsNone(win.job)
+            self.assertTrue(win.auto_timer.isActive())
+            self.assertTrue(win.scan_progress.isVisible())
+            self.wait()
+            self.assertEqual([c.args[0] for c in scan.call_args_list], [p.parent for p in paths])
+            sha.assert_not_called()
+        self.assertTrue(all(p.scan and len(p.scan.songs) == 1 for p in win.packs))
+        self.assertEqual(win.model.rows[0][1], "Track A")
+        self.assertIn("3 首歌曲", win._message)
+        self.assertFalse(win.scan_progress.isVisible())
+        self.assertFalse(win.dirty)
+
+    def test_auto_scan_prioritizes_click_and_continues_without_changing_selection(self):
+        win = self.window
+        paths = self.lazy_library()
+        entered, release = threading.Event(), threading.Event()
+        started = []
+
+        def wait_first(path, report, *, with_hash):
+            started.append(path)
+            if len(started) == 1:
+                entered.set()
+                release.wait(3)
+            return scan_pack(path, report, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=wait_first):
+            try:
+                win.auto_scan.click()
+                self.wait_for_start(entered)
+                self.assertTrue(win.workspace.isEnabled() and win.save_button.isEnabled())
+                self.click_pack(2)
+                win.search.setText("Track C")
+            finally:
+                release.set()
+            self.wait()
+        self.assertEqual(started[:2], [paths[0].parent, paths[2].parent])
+        self.assertEqual(started.count(paths[2].parent), 1)
+        self.assertTrue(all(p.scan for p in win.packs))
+        self.assertEqual(win.name.text(), "C")
+        self.assertEqual(win.search.text(), "Track C")
+        self.assertEqual(win.model.rows[0][1], "Track C")
+
+    def test_turning_auto_scan_off_stops_pending_reads_and_keeps_loaded_packs(self):
+        win = self.window
+        paths = self.lazy_library()
+        self.click_pack(0)
+        self.wait()
+        original = win.current.scan
+        entered, release = threading.Event(), threading.Event()
+
+        def block(path, report, *, with_hash):
+            entered.set()
+            release.wait(3)
+            return scan_pack(path, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=block) as scan:
+            try:
+                win.auto_scan.click()
+                self.wait_for_start(entered)
+                self.assertIn("1 / 3", win.scan_progress.text())
+                win.auto_scan.click()
+            finally:
+                release.set()
+            self.wait()
+            self.assertEqual([c.args[0] for c in scan.call_args_list], [paths[1].parent])
+        self.assertFalse(win.scan_progress.isVisible())
+        self.assertIs(original, win.current.scan)
+        self.assertIsNone(win.packs[1].scan)
+        self.assertIsNone(win.packs[2].scan)
+        win.auto_scan.click()
+        self.wait()
+        self.assertIs(original, win.current.scan)
+        self.assertTrue(all(p.scan for p in win.packs))
+
+    def test_background_discards_removed_pack_and_preserves_save_notice(self):
+        win = self.window
+        self.lazy_library()
+        removed = win.current
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(path, report, *, with_hash):
+            entered.set()
+            release.wait(3)
+            return scan_pack(path, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=slow):
+            try:
+                win.auto_scan.click()
+                self.wait_for_start(entered)
+                self.set_removal_dialog()
+                win.remove_pack()
+                self.assertTrue(win.save_list())
+            finally:
+                release.set()
+            self.wait()
+        self.assertIsNone(removed.scan)
+        self.assertEqual(win.model.rows[0][1], "Track B")
+        self.assertTrue(all(p.scan for p in win.packs))
+        self.assertIn("已保存到本地列表", win._message)
+
+    def test_background_cannot_write_results_after_switching_lists(self):
+        win = self.window
+        self.lazy_library()
+        old = list(win.packs)
+        self.game.mkdir()
+        (self.game / GAME_EXE).touch()
+        pc = make_map(self.root / "PC/Map", "PC song")
+        FolderConfig(self.game / CONFIG, self.game).save(
+            [Pack("PC", pc.parent)], lambda title: art.png(art.cover_art(title)))
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(path, report, *, with_hash):
+            entered.set()
+            release.wait(3)
+            return scan_pack(path, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=slow):
+            try:
+                win.auto_scan.click()
+                self.wait_for_start(entered)
+                self.assertTrue(win.load(self.game))
+            finally:
+                release.set()
+            self.wait()
+        self.assertTrue(all(p.scan is None for p in old))
+        self.assertEqual(len(win.packs), 1)
+        self.assertEqual(win.model.rows[0][1], "PC song")
+
+    def test_background_read_error_skips_to_next_and_can_refresh(self):
+        win = self.window
+        self.lazy_library()
+
+        def broken(path, report, *, with_hash):
+            if path.name == "B":
+                raise OSError("unavailable")
+            return scan_pack(path, report, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=broken) as scan:
+            win.auto_scan.click()
+            self.wait()
+            self.assertEqual(scan.call_count, 3)
+        self.assertIn("unavailable", win.packs[1].scan.issues[0][1])
+        self.assertEqual(win.packs[2].scan.songs[0].title, "Track C")
+        self.click_pack(1)
+        win.rescan()
+        self.wait()
+        self.assertEqual(win.model.rows[0][1], "Track B")
+
+    def test_close_stops_background_timer_and_active_read(self):
+        win = self.window
+        self.lazy_library()
+        entered = threading.Event()
+
+        def wait_for_cancel(path, report, *, with_hash):
+            entered.set()
+            for _ in range(200):
+                report("scanning")
+                time.sleep(0.005)
+            return scan_pack(path, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=wait_for_cancel) as scan:
+            win.auto_scan.click()
+            self.wait_for_start(entered)
+            self.assertTrue(win.close())
+            self.wait()
+            self.assertFalse(win.auto_timer.isActive())
+            self.assertEqual(scan.call_count, 1)
+            self.assertTrue(all(p.scan is None for p in win.packs))
+
+    def test_first_click_only_loads_current_pack_and_refresh_is_explicit(self):
+        win = self.window
+        with patch("bssfm.window.scan_pack", wraps=scan_pack) as scan, \
+                patch("bssfm.library.hashlib.sha1", side_effect=AssertionError("unexpected song hash")):
+            paths = self.lazy_library()
+            win.startup(local=True)
+            self.app.processEvents()
+            scan.assert_not_called()
+            self.assertTrue(all(p.scan is None for p in win.packs))
+            self.assertTrue(win.read_tracks.isVisible())
+            self.assertFalse(win.song_count.isVisible())
+            self.assertNotIn("0 首", win.status.text())
+            self.click_pack(0)
+            self.wait()
+            self.assertEqual(win.model.rows[0][1], "Track A")
+            self.assertEqual(win.current.scan.songs[0].digest, "")
+            self.assertTrue(win.table.isVisible())
+            self.assertIsNone(win.packs[1].scan)
+            self.assertIsNone(win.packs[2].scan)
+            self.click_pack(1)
+            self.wait()
+            self.assertEqual(win.model.rows[0][1], "Track B")
+            make_map(paths[0].parent / "Extra", "Extra song")
+            self.click_pack(0)
+            self.wait()
+            self.assertEqual(win.model.rowCount(), 1)
+            self.assertEqual(scan.call_count, 2)
+            QTest.keyClick(win.listing, Qt.Key.Key_F5)
+            self.wait()
+            self.assertEqual(win.model.rowCount(), 2)
+            self.assertEqual([c.args[0] for c in scan.call_args_list],
+                             [paths[0].parent, paths[1].parent, paths[0].parent])
+            self.assertFalse(win.dirty)
+
+    def test_keyboard_search_and_button_read_only_selected_details(self):
+        win = self.window
+        self.lazy_library()
+        win.read_tracks.click()
+        self.wait()
+        self.assertEqual(win.model.rows[0][1], "Track A")
+        win.listing.setFocus()
+        QTest.keyClick(win.listing, Qt.Key.Key_Down)
+        self.wait()
+        self.assertEqual(win.model.rows[0][1], "Track B")
+        win.reload()
+        win.search.setText("Track A")
+        self.wait()
+        self.assertEqual(win.model.rowCount(), 1)
+        win.search.setText("No match")
+        self.assertEqual(win.model.rowCount(), 0)
+        self.assertTrue(all(p.scan is None for p in win.packs[1:]))
+
+    def test_switching_packs_ignores_out_of_date_scan(self):
+        win = self.window
+        paths = self.lazy_library()
+        entered, release = threading.Event(), threading.Event()
+        observed = []
+
+        def delayed(path, report, *, with_hash):
+            observed.append(path)
+            if path == paths[0].parent:
+                entered.set()
+                release.wait(3)
+            return scan_pack(path, with_hash=with_hash)
+
+        with patch("bssfm.window.scan_pack", side_effect=delayed):
+            try:
+                self.click_pack(0)
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(win.listing.isEnabled())
+                self.click_pack(1)
+                self.click_pack(2)
+            finally:
+                release.set()
+            self.wait()
+        self.assertEqual(observed, [paths[0].parent, paths[2].parent])
+        self.assertEqual(win.model.rows[0][1], "Track C")
+        self.assertTrue(all(p.scan is None for p in win.packs[:2]))
+
+    def test_no_reads_when_selecting_all_moving_and_removing_list_only(self):
+        win = self.window
+        with patch("bssfm.window.scan_pack", wraps=scan_pack) as scan:
+            self.lazy_library()
+            win.move_pack(1)
+            win.listing.selectAll()
+            self.set_removal_dialog()
+            win.remove_button.click()
+            self.wait()
+            self.assertTrue(win.save_list())
+            self.assertFalse(win.packs)
+            scan.assert_not_called()
+
+    def test_bulk_add_previews_only_first_and_retains_zip_option(self):
+        win = self.window
+        first = make_map(self.root / "First/Map")
+        second = make_map(self.root / "Second/Map")
+        (second.parent / "More.zip").touch()
+        with patch("bssfm.library.hashlib.sha1") as sha, patch("bssfm.window.scan_pack", wraps=scan_pack) as scan:
+            self.drop(first, second)
+            self.assertEqual([c.args[0] for c in scan.call_args_list], [first.parent])
+            sha.assert_not_called()
+        self.assertEqual(len(win.packs[0].scan.songs), 1)
+        self.assertTrue(win.packs[1].cache_zips)
+        self.assertIsNone(win.packs[1].scan)
+
+    def test_unread_pack_rename_and_save_do_not_read_song_files(self):
+        win = self.window
+        self.lazy_library()
+        win.name.selectAll()
+        QTest.keyClicks(win.name, "Renamed")
+        with patch("bssfm.window.scan_pack", wraps=scan_pack) as scan:
+            self.assertTrue(win.save_list())
+            win.reload()
+            self.wait()
+            self.assertEqual(win.current.name, "Renamed")
+            scan.assert_not_called()
+
+    def test_changing_the_pack_path_reloads_details_without_hashing(self):
+        win = self.window
+        self.lazy_library()
+        self.click_pack(0)
+        self.wait()
+        dest = make_map(self.root / "Replacement/Map", "Updated").parent
+        with patch("bssfm.window.QFileDialog.getExistingDirectory", return_value=str(dest)), \
+                patch("bssfm.library.hashlib.sha1") as sha:
+            win.replace_path()
+            self.wait()
+            sha.assert_not_called()
+        self.assertEqual(win.current.path, dest)
+        self.assertEqual(win.model.rows[0][1], "Updated")
+
+    def test_export_can_hash_only_one_unopened_pack_and_deduplicate(self):
+        win = self.window
+        paths = self.lazy_library()
+        make_map(paths[0].parent / "Copy", "Track A")
+        digest = read_song(paths[0]).digest
+
+        def export_current():
+            dialog = self.app.activeModalWidget()
+            dialog.output.field.setText(str(self.out))
+            dialog.scope.setCurrentIndex(1)
+            dialog.ascii.setChecked(False)
+            dialog.accept()
+
+        with patch.object(win, "message", return_value=NO), \
+                patch("bssfm.export.scan_pack", wraps=scan_pack) as scan:
+            QTimer.singleShot(0, export_current)
+            win.playlists.click()
+            self.wait()
+            self.assertEqual([c.args[0] for c in scan.call_args_list], [paths[0].parent])
+        playlist = json.loads((self.out / "A.bplist").read_text("utf-8"))
+        self.assertEqual([s["hash"] for s in playlist["songs"]], [digest])
+        self.assertEqual(win.model.rows[0][-1], digest)
+        self.assertEqual(len(win.current.scan.issues), 1)
+        self.assertIsNone(win.packs[1].scan)
+
+    def test_unopened_cleanup_excludes_late_and_modified_songs(self):
+        win = self.window
+        maps = self.lazy_library()
+        win.listing.selectAll()
+        self.set_removal_dialog(songs=True)
+        win.remove_button.click()
+        self.wait()
+        make_map(maps[0].parent / "After removal", "Do not delete")
+        (maps[1] / "Normal.dat").write_bytes(b'{"changed":true}')
+        with patch("bssfm.removal.recycle") as move, patch.object(win, "message", return_value=YES):
+            self.assertTrue(win.save_list())
+        self.assertCountEqual([c.args[0] for c in move.call_args_list], [maps[0], maps[2]])
+
     def set_removal_dialog(self, covers=False, songs=False, *, accept=True):
         observed = {}
 
@@ -434,6 +813,7 @@ class Desktop(Scratch):
         self.click_pack(2, Qt.KeyboardModifier.ControlModifier)
         self.set_removal_dialog(True, True)
         win.remove_button.click()
+        self.wait()
         self.assertEqual([p.name for p in win.packs], ["B"])
         self.assertTrue(all(p.exists() for p in songs + covers))
         self.assertEqual(win.config.path.read_bytes(), before)
@@ -534,6 +914,7 @@ class Desktop(Scratch):
             self.assertEqual(len(win.packs), 1)
             self.set_removal_dialog(True, True)
             win.remove_pack()
+            self.wait()
             self.assertTrue(win.save_list())
             self.assertFalse(win.removals)
             self.assertFalse(win.config.packs)

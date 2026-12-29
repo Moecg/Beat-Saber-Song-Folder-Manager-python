@@ -76,17 +76,20 @@ def _protected(remaining: list[Pack], removed: list[Removal]):
     # A re-added pack or a later removal with different options must be respected.
     roots = {Path(path_key(p.path)) for p in remaining}
     covers = {Path(path_key(p.cover_file)) for p in remaining if p.cover_file}
+    intact = set()
     for choice in removed:
         pack = choice.pack
         if not choice.covers and pack.cover_file:
             covers.add(Path(path_key(pack.cover_file)))
-        if not choice.songs and pack.scan:
-            roots.update(Path(path_key(s.folder)) for s in pack.scan.songs)
-    parents = {part for path in roots | covers for part in path.parents}
+        if not choice.songs:
+            intact.add(Path(path_key(pack.path)))
+    parents = {part for path in roots | covers | intact for part in path.parents}
 
-    def protected(path: Path) -> bool:
+    def protected(path: Path, song: bool) -> bool:
         key = Path(path_key(path))
-        return (key in covers or key in roots or key in parents
+        # Protect unopened songs too, while allowing a cover at the pack root.
+        return (key in covers or key in roots or key in intact or key in parents
+                or any(p in intact for p in (key.parents if song else key.parent.parents))
                 or any(parent in roots for parent in key.parents))
 
     return protected
@@ -97,6 +100,7 @@ def prepare(removed: list[Removal], remaining: list[Pack], progress: Callable[[i
     plan = Plan()
     protected = _protected(remaining, removed)
     checked = set()
+    seen_songs = set()
 
     def add(pack: Pack, path: Path, song: Song | None = None):
         if path in checked:
@@ -107,11 +111,19 @@ def prepare(removed: list[Removal], remaining: list[Pack], progress: Callable[[i
             if song and (path.parent != pack.path or not pack.path.name):
                 raise ValueError("不是曲包内的直接子目录")
             stamp = _stamp(path, song is not None)
-            if protected(path):
+            if protected(path, song is not None):
                 raise ValueError("仍被使用或包含需要保留的文件")
             if song:
-                if read_song(path).digest != song.digest:
+                # Browsing reads only metadata. Verify actual contents and exclude
+                # duplicate maps before offering any file operation.
+                current = read_song(path)
+                if ((song.digest and current.digest != song.digest)
+                        or (song.files and current.files != song.files)
+                        or not (song.digest or song.files)):
                     raise ValueError("谱面已改变")
+                if (pack, current.digest) in seen_songs:
+                    raise ValueError("重复的歌曲，保留此文件夹")
+                seen_songs.add((pack, current.digest))
             elif (path.suffix.lower() not in {".png", ".jpg", ".jpeg"} or not path.is_file()
                   or not QImageReader(str(path)).canRead()):
                 raise ValueError("无法确认封面图片")
@@ -149,7 +161,7 @@ def execute(plan: Plan, remaining: list[Pack], progress: Callable[[int], None]) 
         progress(index)
         path = target.path
         try:
-            if _stamp(path, target.song) != target.stamp or protected(path):
+            if _stamp(path, target.song) != target.stamp or protected(path, target.song):
                 raise ValueError("文件已改变或重新被其他曲包使用")
             recycle(path)
         except (OSError, ValueError, RuntimeError) as exc:

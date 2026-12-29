@@ -6,7 +6,7 @@
 
 从本仓库的 **Releases** 下载，双击即可使用，无需安装 Python。
 
-![曲包管理器主界面，左侧管理曲包，右侧编辑封面、目录并搜索歌曲](docs/images/preview.png)
+![曲包管理器主界面，顶部可切换自动扫描，左下角显示扫描进度](docs/images/preview.png)
 
 ## 开始使用
 
@@ -27,6 +27,14 @@
 如果 Windows 暂时阻止替换配置文件或移动导出的收藏目录，程序会短暂等待，最多重试三次。每次替换配置前都会检查原文件，发现其他程序已修改它时会停止保存并提示重新载入。
 
 **恢复配置**　覆盖已有配置前，管理器会将旧文件备份至 `UserData/SongCore/Backups/`。恢复时先退出游戏和管理器，另存当前配置，再将所需备份复制回上级目录并命名为 `folders.xml`。
+
+### 自动扫描与按需读取
+
+窗口顶部的「自动扫描」默认开启。启动时先显示曲包列表和封面，再从当前曲包开始在后台逐个读取歌曲。左下角显示扫描进度。扫描期间可以继续编辑和保存列表，点击其他曲包会优先读取它。
+
+关闭「自动扫描」后，已读取的明细会保留到本次退出。点击曲包、点击「查看歌曲明细」或输入搜索词即可按需读取。重新开启后会继续读取剩余曲包。开关状态会自动保存，PC 游戏和本地模式共用这一设置。
+
+歌曲文件有变化时，按 F5 刷新当前曲包。浏览时只解析 `Info.dat` 并检查相关文件是否存在。可以直接导出尚未点开的曲包，程序会在导出时读取谱面并计算歌曲 ID。
 
 ### 批量移除曲包
 
@@ -49,7 +57,7 @@
 
 - 「自动」会按曲包名生成 512 × 512 的红蓝渐变封面，白字居中，无水印。也可以拖入 JPG 或 PNG 图片。
 - PC 模式下，自动封面直接保存到游戏目录下的 `UserData/Beat-Saber-Song-Folder-Manager/`。
-- 支持按歌名、艺术家、谱师搜索。双击歌曲打开所在目录，悬停查看歌曲 ID 或跳过原因。
+- 支持按歌名、艺术家、谱师搜索。双击歌曲打开所在目录。悬停可查看跳过原因，导出歌单后还可以查看歌曲 ID。
 
 <br clear="right">
 
@@ -64,7 +72,7 @@
 | PC | `%USERPROFILE%\AppData\LocalLow\Hyperbolic Magnetism\Beat Saber\PlayerData.dat` |
 | Quest | `Android/data/com.beatgames.beatsaber/files/PlayerData.dat` |
 
-扫描支持常用的 v2、v3 和 v4 谱面，按 [SongCore 的文件顺序](https://github.com/Kylemc1413/SongCore/blob/6033363ea10ca5eec705a1d1ab93d966e74db235/source/SongCore/Utilities/Hashing.cs) 计算歌曲 ID。导出前请解压 ZIP。歌曲计数基于可读取的谱面，扫描不检查音频解码或谱面玩法。
+支持常用的 v2、v3 和 v4 谱面。导出时按 [SongCore 的文件顺序](https://github.com/Kylemc1413/SongCore/blob/6033363ea10ca5eec705a1d1ab93d966e74db235/source/SongCore/Utilities/Hashing.cs) 计算歌曲 ID，同一曲包内相同 ID 只导出一次。因此，导出的歌曲数可能少于浏览时显示的歌曲文件夹数。导出前请解压 ZIP。扫描不检查音频解码或谱面玩法。
 
 ## 快捷键
 
@@ -94,7 +102,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe main.py --self-test
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe build.py
-.\BSSFM-1.1.7-Fast.exe --self-test
+.\BSSFM-1.1.8-Fast.exe --self-test
 ```
 
 [构建脚本](build.py) 使用 [PyInstaller 配置](BSSFM.spec)，默认在仓库根目录生成快速扫描版 EXE 和 `BSSFM-Python-source.zip`。程序内的「使用帮助 → 导出源码」也可以取出对应源码。中间文件放在 `temp/`。

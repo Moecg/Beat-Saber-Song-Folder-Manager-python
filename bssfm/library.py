@@ -44,6 +44,8 @@ class Song:
     mapper: str
     digest: str
     warning: str = ""
+    # Track the files seen during browsing without reading the beatmap bodies.
+    files: tuple = ()
 
 
 @dataclass(slots=True)
@@ -152,22 +154,28 @@ def _metadata(data: dict) -> tuple[str, str, str, str, list[tuple[str, bool]]]:
     return title, artist, mapper, audio_file, files
 
 
-def read_song(folder: Path) -> Song:
-    """Compute the uppercase SongCore SHA-1 over raw files in declared order."""
-    entries = {p.name.casefold(): p for p in folder.iterdir() if p.is_file()}
+def read_song(folder: Path, *, with_hash: bool = True) -> Song:
+    """Read Info.dat. Only open the referenced beatmaps when an ID is needed."""
+    with os.scandir(folder) as listing:
+        entries = {e.name.casefold(): e for e in listing if e.is_file()}
     info = entries.get("info.dat")
     if info is None and "info.json" in entries:
         raise ValueError("旧版 info.json，请先转换为 Info.dat")
-    if info is None or is_link(info):
+    if info is None or info.is_symlink():
         raise ValueError("缺少本地 Info.dat")
     if info.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("Info.dat 过大")
-    raw = info.read_bytes()
+    raw = Path(info.path).read_bytes()
     data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("Info.dat 必须包含 JSON 对象")
     title, artist, mapper, audio, files = _metadata(data)
-    digest = hashlib.sha1(raw, usedforsecurity=False)
+    digest = hashlib.sha1(raw, usedforsecurity=False) if with_hash else None
+    state = []
+    for name, entry in entries.items():
+        if not entry.is_symlink():
+            stat = entry.stat(follow_symlinks=False)
+            state.append((name, stat.st_size, stat.st_mtime_ns))
     warnings = []
     if audio and audio.casefold() not in entries:
         warnings.append(f"缺少音频 {audio}")
@@ -183,20 +191,32 @@ def read_song(folder: Path) -> Song:
                 raise ValueError(f"缺少难度文件 {name}")
             warnings.append(f"缺少 {name}")
             continue
-        if is_link(item):
+        if item.is_symlink():
             raise ValueError(f"不读取链接文件 {name}")
-        with item.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(131072), b""):
-                digest.update(chunk)
-    return Song(folder, title or folder.name, artist, mapper, digest.hexdigest().upper(),
-                "，".join(dict.fromkeys(warnings)))
+        if digest is not None:
+            with Path(item.path).open("rb") as stream:
+                for chunk in iter(lambda: stream.read(131072), b""):
+                    digest.update(chunk)
+    return Song(folder, title or folder.name, artist, mapper,
+                digest.hexdigest().upper() if digest is not None else "",
+                "，".join(dict.fromkeys(warnings)), tuple(sorted(state)))
 
 
-def scan_pack(root: Path, progress: Progress = quiet) -> Scan:
+def scan_pack(root: Path, progress: Progress = quiet, *, with_hash: bool = True) -> Scan:
     result = Scan()
+    children = []
     try:
-        children = _subdirs(root)
-        result.archives = sum(p.is_file() and p.suffix.lower() == ".zip" for p in root.iterdir())
+        # Check for interruption even while enumerating a large pack. A click can
+        # then take priority before we finish collecting every song directory.
+        with os.scandir(root) as entries:
+            for index, entry in enumerate(entries):
+                if index % 256 == 0:
+                    progress(f"正在读取目录  ·  {root.name}")
+                if entry.is_dir():
+                    children.append(Path(entry.path))
+                elif entry.name.casefold().endswith(".zip") and entry.is_file():
+                    result.archives += 1
+        children.sort(key=lambda p: p.name.casefold())
     except OSError as exc:
         result.issues.append((root, f"无法打开目录，{exc.strerror}"))
         return result
@@ -207,11 +227,12 @@ def scan_pack(root: Path, progress: Progress = quiet) -> Scan:
         try:
             if not _has_info(child):
                 continue
-            song = read_song(child)
-            if song.digest in seen:
-                result.issues.append((child, f"与 {seen[song.digest]} 重复，已跳过"))
-                continue
-            seen[song.digest] = child.name
+            song = read_song(child, with_hash=with_hash)
+            if with_hash:
+                if song.digest in seen:
+                    result.issues.append((child, f"与 {seen[song.digest]} 重复，已跳过"))
+                    continue
+                seen[song.digest] = child.name
             result.songs.append(song)
         except (OSError, ValueError, RecursionError) as exc:
             result.issues.append((child, str(exc)))

@@ -67,6 +67,28 @@ class Maps(Scratch):
         self.assertCountEqual(suggest_folders(self.root), [self.root / "一", self.root / "二"])
         self.assertEqual(suggest_folders(self.root / "empty"), [self.root / "empty"])
 
+    def test_browsing_opens_only_info_and_does_not_deduplicate_empty_ids(self):
+        for name in ("A", "B", "Broken"):
+            make_map(self.root / name)
+        (self.root / "Broken/Normal.dat").unlink()
+        original = Path.open
+        opened = []
+
+        def trace(path, *args, **kwargs):
+            opened.append(path.name.casefold())
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", trace), patch("bssfm.library.hashlib.sha1") as sha:
+            preview = scan_pack(self.root, with_hash=False)
+        sha.assert_not_called()
+        self.assertEqual(opened, ["info.dat"] * 3)
+        self.assertEqual([s.digest for s in preview.songs], ["", ""])
+        self.assertEqual([p.name for p, _ in preview.issues], ["Broken"])
+        exported = scan_pack(self.root)
+        self.assertEqual(len(exported.songs), 1)
+        self.assertTrue(exported.songs[0].digest)
+        self.assertIn("重复", exported.issues[0][1])
+
     def test_invalid_legacy_missing_duplicate_and_zip(self):
         make_map(self.root / "01")
         make_map(self.root / "02")

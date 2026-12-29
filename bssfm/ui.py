@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import art, theme
-from .widgets import ComboBox, PackList, SongTable, button, divider, horizontal, label, panel
+from .widgets import ComboBox, PackList, SongTable, Switch, button, divider, horizontal, label, panel
 
 
 class Layout(QMainWindow):
@@ -50,6 +50,7 @@ class Layout(QMainWindow):
             return
         compact = self.height() < 680
         margin, gap = (10, 8) if compact else (18, 15)
+        self.header_row.setSpacing(6 if self.width() < 980 else 12)
         outer = self.centralWidget().layout()
         outer.setContentsMargins(25, margin, 25, margin)
         outer.setSpacing(gap)
@@ -59,6 +60,7 @@ class Layout(QMainWindow):
 
     def _header(self) -> QHBoxLayout:
         row = horizontal(12)
+        self.header_row = row
         logo = label("")
         logo.setPixmap(QPixmap.fromImage(art.logo(90)).scaled(
             41, 41, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
@@ -67,6 +69,11 @@ class Layout(QMainWindow):
         self.dirty_badge = label("尚未保存", "warn")
         row.addWidget(self.dirty_badge)
         row.addStretch()
+        self.auto_scan = Switch("自动扫描")
+        self.auto_scan.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.auto_scan.setToolTip("载入列表后逐个读取曲包。关闭后只在查看时读取，已读明细会保留。")
+        row.addWidget(self.auto_scan)
+        row.addSpacing(4)
         group = QButtonGroup(self)
         frame = QFrame()
         frame.setObjectName("segment")
@@ -139,6 +146,9 @@ class Layout(QMainWindow):
         layout.addLayout(row)
         self.listing = PackList()
         self.listing.currentRowChanged.connect(self.on_selected)
+        # The initially highlighted row can be clicked without changing the row.
+        self.listing.itemClicked.connect(self.browse_item)
+        self.listing.itemActivated.connect(self.browse_item)
         self.listing.itemSelectionChanged.connect(self.sync_pack_actions)
         layout.addWidget(self.listing, 1)
         layout.addWidget(divider())
@@ -229,10 +239,19 @@ class Layout(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.addAction(art.glyph("search", theme.MUTED), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setPlaceholderText("搜索歌曲、艺术家、谱师")
-        self.search.textChanged.connect(self.show_tracks)
+        self.search.textChanged.connect(self.filter_tracks)
         row.addWidget(self.search, 1)
         row.addWidget(button("", self.rescan, "flat", "refresh", 33, "重新扫描当前曲包  F5"))
         layout.addLayout(row)
+        self.track_pages = QStackedWidget()
+        pending = QWidget()
+        prompt = QVBoxLayout(pending)
+        prompt.setContentsMargins(0, 2, 0, 2)
+        prompt.addStretch()
+        self.read_tracks = button("查看歌曲明细", self.browse_current, "", "note", 38)
+        prompt.addWidget(self.read_tracks, 0, Qt.AlignmentFlag.AlignHCenter)
+        prompt.addStretch()
+        self.track_pages.addWidget(pending)
         self.table = QTableView()
         self.model = SongTable(self.table)
         self.table.setModel(self.model)
@@ -252,7 +271,8 @@ class Layout(QMainWindow):
         self.table.setColumnWidth(3, 139)
         self.table.setColumnWidth(4, 76)
         self.table.doubleClicked.connect(self.open_song)
-        layout.addWidget(self.table, 1)
+        self.track_pages.addWidget(self.table)
+        layout.addWidget(self.track_pages, 1)
         self.table_hint = label("", "caption")
         self.table_hint.setWordWrap(True)
         layout.addWidget(self.table_hint)
@@ -260,6 +280,9 @@ class Layout(QMainWindow):
 
     def _footer(self) -> QHBoxLayout:
         footer = horizontal()
+        self.scan_progress = label("", "ok")
+        self.scan_progress.hide()
+        footer.addWidget(self.scan_progress)
         self.status = label("", "caption")
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.status, 1)

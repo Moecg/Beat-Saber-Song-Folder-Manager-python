@@ -64,15 +64,38 @@ def self_test(app) -> int:
         window = Manager(temp / "profile")
         window.show()
         window.startup(game=temp, paths=[song.parent])
-        deadline = monotonic() + 20
-        while window.job:
-            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
-            if monotonic() > deadline:
-                window.cancel_job()
-                window.job.wait()
-                return 2
+
+        def wait_for_reads():
+            deadline = monotonic() + 20
+            while window.job or window.detail_job or window.auto_timer.isActive():
+                if monotonic() > deadline:
+                    for task in (window.job, window.detail_job):
+                        if task:
+                            task.cancel()
+                            task.wait()
+                    return False
+                app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+            return True
+
+        if not wait_for_reads():
+            return 2
         if not window.current or window.model.rowCount() != 1 or not window.save_list():
             return 3
+        window.reload()
+        if (not window.auto_scan.isChecked() or not window.auto_timer.isActive()
+                or window.job or window.detail_job or window.current.scan is not None):
+            wait_for_reads()
+            return 12
+        if (not wait_for_reads() or window.model.rowCount() != 1
+                or window.current.scan.songs[0].digest):
+            return 13
+        window.auto_scan.click()
+        window.reload()
+        if window.auto_timer.isActive() or window.current.scan is not None:
+            return 14
+        window.read_tracks.click()
+        if not wait_for_reads() or window.model.rowCount() != 1:
+            return 15
         if (window.mod_badge.text() != "SongCore 已安装"
                 or window.palette().window().color().lightness() < 220):
             return 7

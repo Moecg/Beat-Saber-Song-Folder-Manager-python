@@ -13,7 +13,7 @@ from typing import Iterable
 
 from .config import retry_windows_move, write_new
 from .discovery import CACHE
-from .library import Pack, Progress, Song, is_link, path_key, quiet, read_song, scan_pack
+from .library import Pack, Progress, Scan, Song, is_link, path_key, quiet, read_song, scan_pack
 
 AUTHOR = "BSSFM Python"
 UPSTREAM = "https://github.com/WGzeyu/Beat-Saber-Song-Folder-Manager"
@@ -26,6 +26,7 @@ class ExportReport:
     total: int = 0
     copied: int = 0
     notes: list[str] = field(default_factory=list)
+    scans: dict[Pack, Scan] = field(default_factory=dict)
 
 
 def safe_name(value: str) -> str:
@@ -72,6 +73,7 @@ def export_packs(packs: list[Pack], directory: Path, author: str,
     for index, pack in enumerate(packs, 1):
         progress(f"正在导出 {index} / {len(packs)}  ·  {pack.name}")
         scan = scan_pack(pack.path, progress)
+        report.scans[pack] = scan
         report.notes.extend(f"{pack.name} / {path.name} ‒ {err}" for path, err in scan.issues)
         if scan.archives:
             report.notes.append(f"{pack.name} 内有 {scan.archives} 个 ZIP，请解压后再导出其中的歌曲。")

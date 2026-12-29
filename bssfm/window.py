@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from . import __version__, art, discovery, removal, theme
 from .config import FolderConfig, validate_packs, write_new
 from .export import UPSTREAM, ExportReport, export_favorites, export_packs, vacant
-from .library import Pack, path_key, scan_pack, suggest_folders, unique_title
+from .library import Pack, Scan, path_key, scan_pack, suggest_folders, unique_title
 from .ui import Layout
 from .widgets import ExportDialog, RemoveDialog
 
@@ -36,9 +36,14 @@ class Job(QThread):
         self.action = action
         self.result = None
         self.error = None
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+        self.requestInterruption()
 
     def report(self, text):
-        if self.isInterruptionRequested():
+        if self.cancelled or self.isInterruptionRequested():
             raise Interrupted
         self.progress.emit(text)
 
@@ -66,11 +71,20 @@ class Manager(Layout):
         self.packs: list[Pack] = []
         self.removals: list[removal.Removal] = []
         self.job: Job | None = None
+        self.detail_job: Job | None = None
+        self._detail_target: Pack | None = None
+        self._automatic = False
+        self._closing = False
+        self.auto_timer = QTimer(self, singleShot=True)
+        self.auto_timer.timeout.connect(self._next_background_pack)
+        self.auto_scan.setChecked(self.settings_data.get("background_scan", "on") == "on")
+        self.auto_scan.toggled.connect(self.toggle_auto_scan)
         self.dirty = False
         self._full_location = ""
         self._message = ""
+        self._showing_summary = False
         self._done = None
-        self._after_scan: list[Path] = []
+        self._startup_paths: list[Path] = []
         self.title_timer = QTimer(self, singleShot=True, interval=140)
         self.title_timer.timeout.connect(self.update_thumbnails)
         for key, callback in (("Ctrl+O", self.choose_pack), ("Ctrl+S", self.save_list),
@@ -124,6 +138,7 @@ class Manager(Layout):
         return self.message(title, prompt, choices={YES: confirm, NO: "取消"}) == YES
 
     def note(self, text: str):
+        self._showing_summary = False
         self._message = text
         self.status.setToolTip(text)
         self._elide()
@@ -163,7 +178,9 @@ class Manager(Layout):
     def start_job(self, message, action, done, *, can_cancel=True):
         if self.job:
             return
+        self._cancel_details()
         self.job = Job(self, action)
+        self.scan_progress.hide()
         self.job.progress.connect(self.note)
         self.job.finished.connect(self.finish_job)
         self._done = done
@@ -174,7 +191,7 @@ class Manager(Layout):
 
     def cancel_job(self):
         if self.job:
-            self.job.requestInterruption()
+            self.job.cancel()
             self.note("正在取消…")
 
     def finish_job(self):
@@ -184,17 +201,17 @@ class Manager(Layout):
         job.deleteLater()
         self.stop.hide()
         self.sync_actions()
-        if isinstance(job.error, Interrupted):
-            self.note("已取消，可按 F5 重新扫描所选曲包")
-            self._after_scan = []
+        if job.cancelled or isinstance(job.error, Interrupted):
+            self.note("操作已取消")
         elif job.error:
             self.note("操作未完成")
             self.message("操作未完成", str(job.error), warning=True)
         else:
             done(job.result)
+        self._schedule_background(150)
 
     def startup(self, game: Path | None = None, local=False, paths=()):
-        self._after_scan = list(paths)
+        self._startup_paths = list(paths)
         if game:
             if not self.load(game):
                 self.load(None)
@@ -226,7 +243,13 @@ class Manager(Layout):
             self.note("正在处理，请等待完成或取消扫描后再退出")
             event.ignore()
         elif self.can_leave():
-            event.accept()
+            self._cancel_details()
+            if self.detail_job and not self.detail_job.wait(1500):
+                self.note("正在停止歌曲读取，请稍后再退出")
+                event.ignore()
+            else:
+                self._closing = True
+                event.accept()
         else:
             event.ignore()
 
@@ -294,6 +317,7 @@ class Manager(Layout):
         except (ValueError, OSError) as exc:
             self.message("无法载入列表", f"{dest}\n\n{exc}", warning=True)
             return False
+        self._cancel_details()
         self.config = config
         self.removals.clear()
         self.game = game
@@ -307,7 +331,10 @@ class Manager(Layout):
         self.location_path.setToolTip(str(dest))
         self._refresh_mod_status()
         self.rebuild(0)
-        self.scan(self.packs, "已载入曲包列表" if self.packs else "可拖入曲包文件夹，或直接导出收藏")
+        self.summary("已载入曲包列表" if self.packs else "可拖入曲包文件夹，或直接导出收藏")
+        if self._startup_paths:
+            paths, self._startup_paths = self._startup_paths, []
+            self.add_paths(paths)
         return True
 
     def _refresh_mod_status(self) -> tuple[str, str]:
@@ -360,8 +387,10 @@ class Manager(Layout):
             if self.packs:
                 self.listing.setCurrentRow(max(0, min(len(self.packs)-1, row)))
         self.sync_actions()
-        self.on_selected(self.listing.currentRow())
+        self.on_selected(self.listing.currentRow(), browse=False)
         self.sync_pack_actions()
+        # Let the list paint before any filesystem work, including the first pack.
+        self._schedule_background(150)
 
     def toggle_pack_selection(self):
         if len(self.listing.selectedIndexes()) == self.listing.count():
@@ -391,7 +420,7 @@ class Manager(Layout):
         self.remove_button.setEnabled(count > 0)
         self.remove_button.setText(f"移除 ({count})" if count > 1 else "移除")
 
-    def on_selected(self, index):
+    def on_selected(self, index, *, browse=True):
         if self.title_timer.isActive():
             self.title_timer.stop()
             for i, entry in enumerate(self.packs):
@@ -400,6 +429,9 @@ class Manager(Layout):
                     item.setToolTip(f"{entry.name}\n{entry.path}")
                     item.setData(Qt.ItemDataRole.DecorationRole, art.rounded(self._cover(entry)[0], 46, 7))
         pack = self.current
+        if (self._detail_target and self._detail_target is not pack
+                and (not self._automatic or self._detail_target not in self.packs)):
+            self._cancel_details()
         if not pack:
             self.model.refresh(None)
             return
@@ -416,6 +448,18 @@ class Manager(Layout):
         with QSignalBlocker(self.search):
             self.search.clear()
         self.show_tracks()
+        if browse:
+            self.browse_item(self.listing.currentItem())
+
+    def browse_item(self, item):
+        if item and item.isSelected() and len(self.listing.selectedIndexes()) == 1:
+            self.browse_current()
+
+    def filter_tracks(self, query):
+        if query and self.current and self.current.scan is None:
+            self.browse_current()
+        else:
+            self.show_tracks()
 
     def show_tracks(self):
         pack = self.current
@@ -424,10 +468,16 @@ class Manager(Layout):
         query = self.search.text()
         scan = pack.scan
         self.model.refresh(scan, query)
-        n = len(scan.songs) if scan else 0
-        self.song_count.setText(f"{n} 首")
-        if not scan:
-            hint = "等待扫描，可按 F5 刷新"
+        loading = self._detail_target is pack
+        self.track_pages.setCurrentIndex(0 if scan is None else 1)
+        self.song_count.setVisible(scan is not None)
+        self.song_count.setText(f"{len(scan.songs)} 首" if scan is not None else "")
+        self.read_tracks.setEnabled(not loading)
+        self.read_tracks.setText("正在读取歌曲…" if loading else "查看歌曲明细")
+        if loading:
+            hint = "正在读取当前曲包，可随时切换到其他曲包。"
+        elif scan is None:
+            hint = "点击左侧曲包或按 F5 读取歌曲。"
         elif query:
             hint = f"找到 {len(self.model.rows)} 项"
         elif scan.archives:
@@ -438,7 +488,8 @@ class Manager(Layout):
             warnings = sum(bool(song.warning) for song in scan.songs)
             hint = f"跳过 {len(scan.issues)} 项，{warnings} 项需检查。将鼠标悬停在对应行可查看原因。"
         else:
-            hint = "双击歌曲打开所在目录，悬停可查看歌曲 ID。"
+            hint = ("双击歌曲打开所在目录，悬停可查看歌曲 ID。" if scan.songs and scan.songs[0].digest
+                    else "双击歌曲打开所在目录。导出歌单时计算歌曲 ID 并去重。")
         self.table_hint.setText(hint)
 
     def open_song(self, index):
@@ -522,8 +573,14 @@ class Manager(Layout):
                     taken.add(key)
                     name = unique_title(folder.name, names)
                     names.append(name)
-                    scan = scan_pack(folder, progress)
-                    pack = Pack(name, folder, cache_zips=bool(scan.archives), scan=scan)
+                    # Preview only the newly focused pack, even for a multi-folder drop.
+                    scan = None if pending else scan_pack(folder, progress, with_hash=False)
+                    try:
+                        zipped = bool(scan.archives) if scan else any(
+                            f.suffix.lower() == ".zip" and f.is_file() for f in folder.iterdir())
+                    except OSError:
+                        zipped = False
+                    pack = Pack(name, folder, cache_zips=zipped, scan=scan)
                     pending.append(pack)
             return pending, errors
 
@@ -569,13 +626,26 @@ class Manager(Layout):
         options = self._confirm_removal(selected)
         if options is None:
             return
-        self.removals.extend(removal.Removal(pack, *options) for pack in selected)
-        for row in reversed(rows):
-            self.packs.pop(row)
-        self.changed()
-        self.rebuild(rows[0])
-        hint = "保存列表时将确认文件清理范围" if any(options) else "点击「保存列表」后生效"
-        self.note(f"已移除 {len(rows)} 个曲包，{hint}")
+
+        def finish(scans):
+            for pack, scan in scans:
+                pack.scan = scan
+            self.removals.extend(removal.Removal(pack, *options) for pack in selected)
+            for row in reversed(rows):
+                self.packs.pop(row)
+            self.changed()
+            self.rebuild(rows[0])
+            hint = "保存列表时将确认文件清理范围" if any(options) else "点击「保存列表」后生效"
+            self.note(f"已移除 {len(rows)} 个曲包，{hint}")
+
+        # Capture only songs present at removal, never files added while awaiting save.
+        unread = [p for p in selected if options[1] and p.scan is None]
+        if unread:
+            self.start_job("正在核对选中曲包的歌曲…",
+                           lambda report: [(p, scan_pack(p.path, report, with_hash=False)) for p in unread],
+                           finish)
+        else:
+            finish([])
 
     def replace_path(self):
         pack = self.current
@@ -588,33 +658,121 @@ class Manager(Layout):
         if any(p is not pack and path_key(folder) == path_key(p.path) for p in self.packs):
             self.message("重复目录", "这个目录已被其他曲包使用。", warning=True)
             return
+        self._cancel_details()
         pack.path, pack.scan = folder, None
-        self.on_selected(self.listing.currentRow())
+        self.on_selected(self.listing.currentRow(), browse=False)
         self.changed()
         self.rescan()
 
     def summary(self, message):
-        songs = sum(len(p.scan.songs) for p in self.packs if p.scan)
-        self.note(f"{message}    ·    共 {len(self.packs)} 个曲包，{songs} 首歌曲" if self.packs else message)
+        if self.packs:
+            message += f"    ·    共 {len(self.packs)} 个曲包"
+            if all(p.scan is not None for p in self.packs):
+                message += f"，{sum(len(p.scan.songs) for p in self.packs)} 首歌曲"
+        self.note(message)
+        self._showing_summary = True
 
-    def scan(self, packs: list[Pack], message: str):
-        def done(results):
-            for pack, result in results:
-                pack.scan = result
+    def toggle_auto_scan(self, enabled: bool):
+        self._remember(background_scan="on" if enabled else "off")
+        if not enabled and self._automatic:
+            self._cancel_details()
+        self._schedule_background()
+
+    def _schedule_background(self, delay=0):
+        """Use the live list as the queue, so removed or completed packs drop out."""
+        self.auto_timer.stop()
+        self.listing.itemDelegate().reading = self._detail_target
+        self.listing.viewport().update()
+        total = len(self.packs)
+        loaded = sum(p.scan is not None for p in self.packs)
+        pending = (self.auto_scan.isChecked() and not self._closing and not self.job
+                   and loaded < total)
+        self.scan_progress.setVisible(pending)
+        if pending:
+            self.scan_progress.setText(f"后台扫描  {loaded} / {total}")
+            self.scan_progress.setToolTip(f"已读取 {loaded} 个曲包，共 {total} 个。点击曲包可优先读取。")
+            if not self.detail_job and not self._detail_target:
+                self.auto_timer.start(delay)
+
+    def _next_background_pack(self):
+        if self._closing or not self.auto_scan.isChecked() or self.job or self.detail_job:
+            return
+        pack = self.current
+        if not pack or pack.scan is not None:
+            pack = next((p for p in self.packs if p.scan is None), None)
+        if pack:
+            self._detail_target = pack
+            self._automatic = True
+            if pack is self.current:
+                self.show_tracks()
+            self._start_details()
+
+    def _cancel_details(self):
+        self.auto_timer.stop()
+        target = self._detail_target
+        self._automatic = False
+        self._detail_target = None
+        if self.detail_job:
+            self.detail_job.cancel()
+            self.listing.itemDelegate().reading = None
             self.listing.viewport().update()
-            self.show_tracks()
-            self.summary(message)
-            if self._after_scan:
-                paths, self._after_scan = self._after_scan, []
-                self.add_paths(paths)
-        if not packs:
-            done([])
+            if target is self.current:
+                self.show_tracks()
+
+    def browse_current(self, *, refresh=False):
+        pack = self.current
+        if self.job or not pack or (pack.scan is not None and not refresh):
+            return
+        self._automatic = False
+        if self._detail_target is pack:
+            return
+        self._detail_target = pack
+        self.show_tracks()
+        if self.detail_job:
+            # Keep one reader. A rapid series of clicks only queues the latest pack.
+            self.detail_job.cancel()
+            self._schedule_background()
         else:
-            self.start_job("正在扫描歌曲…", lambda report: [(p, scan_pack(p.path, report)) for p in packs], done)
+            self._start_details()
+
+    def _start_details(self):
+        folder = self._detail_target.path
+        self.detail_job = Job(self, lambda report: scan_pack(folder, report, with_hash=False))
+        self.detail_job.finished.connect(self._finish_details)
+        self._schedule_background()
+        self.detail_job.start(QThread.Priority.LowPriority if self._automatic else QThread.Priority.NormalPriority)
+
+    def _finish_details(self):
+        job = self.detail_job
+        job.wait()
+        job.deleteLater()
+        self.detail_job = None
+        pack = self._detail_target
+        if job.cancelled:
+            if pack is not None and not self._closing:
+                self._start_details()
+            else:
+                self._schedule_background()
+            return
+        automatic = self._automatic
+        self._automatic = False
+        self._detail_target = None
+        if pack in self.packs:
+            if job.error:
+                # A failed background read must not retry endlessly.
+                pack.scan = Scan(issues=[(pack.path, f"无法读取歌曲，{job.error}")])
+            else:
+                pack.scan = job.result
+            if not automatic:
+                self.summary(f"已读取「{pack.name}」" if not job.error else "歌曲读取失败")
+            elif self._showing_summary and all(p.scan is not None for p in self.packs):
+                self.summary("后台扫描完成")
+            if pack is self.current:
+                self.show_tracks()
+        self._schedule_background()
 
     def rescan(self):
-        if not self.job and self.current:
-            self.scan([self.current], "扫描完成")
+        self.browse_current(refresh=True)
 
     def dragEnterEvent(self, event):
         if not self.job and event.mimeData().hasUrls() and any(u.isLocalFile() for u in event.mimeData().urls()):
@@ -724,6 +882,11 @@ class Manager(Layout):
         return ExportDialog(self, location, author, self.game is None, save=save, pack_count=len(self.packs))
 
     def _report(self, report: ExportReport, location: Path, copying=False):
+        if report.scans:
+            for pack, scan in report.scans.items():
+                pack.scan = scan
+            self.listing.viewport().update()
+            self.show_tracks()
         result = f"已导出 {len(report.files)} 份歌单，共 {report.total} 首歌曲"
         if copying:
             result += f"\n已复制 {report.copied} 首收藏的本地文件"
@@ -795,6 +958,9 @@ class Manager(Layout):
                      "点击「保存列表」。请勿移动原歌曲文件夹。旧配置备份在同级 Backups 文件夹。\n\n"
                      "本地 / Quest\n曲包列表单独保存在本机。导出 .bplist 后复制到对应平台的歌单目录。"
                      "歌单不含音频。导出收藏时可以另行复制本地已找到的歌曲。\n\n"
+                     "歌曲明细\n开启「自动扫描」后，程序会在后台逐个读取曲包，点击曲包可优先查看。"
+                     "关闭后按需读取，已读明细会保留到本次退出。按 F5 可刷新当前曲包。"
+                     "导出歌单时会重新读取谱面、计算歌曲 ID 并去重。\n\n"
                      "快捷操作\n拖入图片更换封面，拖入 PlayerData.dat 导出收藏。\n"
                      "按住 Ctrl 多选，Shift 连选，Ctrl+A 全选，Delete 移除。\n"
                      "默认保留全部文件。勾选删除选项后，保存列表时会再确认移至回收站的文件。\n"
