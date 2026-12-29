@@ -112,3 +112,5 @@ py -3.12 -m venv .venv
 ## 来源与许可
 
 本项目基于 **WGzeyu** 的 [Beat Saber Song Folder Manager](https://github.com/WGzeyu/Beat-Saber-Song-Folder-Manager/tree/9e3f78a25ec18d42022d2a1e314e63d3419badbc) 重写，采用 [GNU AGPL v3](LICENSE)。项目不包含游戏、模组或歌曲文件。构建依赖及许可说明见 [第三方声明](third_party/NOTICE.txt)。
+
+![moecg-bssfm](https://count.getloli.com/@:moecg-bssfm)
